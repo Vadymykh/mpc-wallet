@@ -3,3 +3,12 @@ name = "coordinator"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+rand.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

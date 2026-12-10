@@ -6,3 +6,42 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+argon2 = "0.5"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+cggmp24 = { version = "=0.7.0", features = ["suite-secp256k1"] }
+chacha20poly1305 = "0.10"
+clap = { version = "4", features = ["derive"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+futures-util = { version = "0.3", features = ["sink"] }
+hpke = { version = "0.11", default-features = false, features = ["std", "x25519"] }
+k256 = "0.13"
+rand = "0.8"
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha3 = "0.10"
+hex = "0.4"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
+zeroize = { version = "1", features = ["derive"] }
+protocol = { path = "crates/protocol" }
+signer = { path = "crates/signer" }
+coordinator = { path = "crates/coordinator" }
+
+# Safe-prime generation dominates local wallet creation and integration tests.
+[profile.dev.package.fast-paillier]
+opt-level = 3
+
+[profile.dev.package.num-bigint]
+opt-level = 3
+
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.crypto-primes]
+opt-level = 3
