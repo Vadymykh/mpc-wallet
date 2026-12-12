@@ -1,4 +1,4 @@
-//! In-memory coordinator for wallet creation.
+//! In-memory coordinator for wallet creation and signing.
 
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
@@ -17,7 +17,12 @@ use rand::{RngCore, rngs::OsRng};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc};
 
-type Sessions = Arc<Mutex<HashMap<[u8; 32], Session>>>;
+type Sessions = Arc<Mutex<HashMap<SessionId, Session>>>;
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum SessionId {
+    Create([u8; 32]),
+    Sign([u8; 32]),
+}
 type Sender = mpsc::Sender<ServerMessage>;
 
 pub fn app() -> Router {
@@ -52,20 +57,25 @@ async fn connection(socket: &mut WebSocket, sessions: &Sessions) -> Result<()> {
         receive::<Join>(socket).await
     })
     .await??;
-    join.verify(challenge)?;
+    let roster = join.verify(challenge)?;
+    let commitment = join.commitment()?;
 
-    let wallet_id = join.manifest.wallet_id;
+    let session_id = if join.signing.is_some() {
+        SessionId::Sign(commitment)
+    } else {
+        SessionId::Create(join.manifest.wallet_id)
+    };
     let index = usize::from(join.signer);
     let (tx, mut rx) = mpsc::channel(64);
     {
         let mut sessions = sessions.lock().await;
-        let session = match sessions.entry(wallet_id) {
+        let session = match sessions.entry(session_id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(Session::new(join.manifest.clone())?)
+                entry.insert(Session::new(roster, commitment, join.signing))
             }
         };
-        ensure!(session.manifest == join.manifest, "wallet manifest differs");
+        ensure!(session.commitment == commitment, "wallet manifest differs");
         ensure!(
             session.status == Status::Joining,
             "wallet session already started or closed"
@@ -78,8 +88,13 @@ async fn connection(socket: &mut WebSocket, sessions: &Sessions) -> Result<()> {
 
         // Every roster member participates in creation, even when the signing threshold is lower.
         if session.peers.iter().all(Option::is_some) {
-            session.status = Status::Running(Phase::Auxiliary);
-            if let Err(error) = session.broadcast_start(Phase::Auxiliary) {
+            let phase = if session.signing.is_some() {
+                Phase::Signing
+            } else {
+                Phase::Auxiliary
+            };
+            session.status = Status::Running(phase);
+            if let Err(error) = session.broadcast_start(phase) {
                 session.abort();
                 return Err(error);
             }
@@ -97,7 +112,7 @@ async fn connection(socket: &mut WebSocket, sessions: &Sessions) -> Result<()> {
                 message = receive::<Envelope>(socket) => {
                     let message = message?;
                     let mut sessions = sessions.lock().await;
-                    let session = sessions.get_mut(&wallet_id).context("missing session")?;
+                    let session = sessions.get_mut(&session_id).context("missing session")?;
                     session.relay(join.signer, message)?;
                 }
             }
@@ -106,7 +121,7 @@ async fn connection(socket: &mut WebSocket, sessions: &Sessions) -> Result<()> {
     .await;
 
     // Losing a signer aborts an unfinished attempt. Ready sessions retain their metadata.
-    if let Some(session) = sessions.lock().await.get_mut(&wallet_id) {
+    if let Some(session) = sessions.lock().await.get_mut(&session_id) {
         session.abort();
     }
     result?
@@ -132,23 +147,25 @@ async fn receive<T: serde::de::DeserializeOwned>(socket: &mut WebSocket) -> Resu
 }
 
 #[derive(PartialEq, Eq)]
-/// Lifecycle of one wallet creation attempt.
+/// Lifecycle of one wallet session.
 enum Status {
     /// Waiting for all expected signers to authenticate.
     Joining,
     /// Relaying messages for the indicated CGGMP24 phase.
     Running(Phase),
-    /// Every signer confirmed local storage and reported the same public key.
+    /// Every participant confirmed its result.
     Ready,
     /// The attempt failed and its wallet identifier stays reserved.
     Aborted,
 }
 
-/// Coordinator state for one wallet creation attempt. Vectors use roster indices.
+/// Coordinator state for one wallet session. Vectors use roster indices.
 struct Session {
     /// Expected wallet configuration and ordered roster.
     manifest: Manifest,
-    /// Manifest hash used to verify that incoming envelopes belong to this attempt.
+    /// Signing context used to verify results, absent during wallet creation.
+    signing: Option<protocol::Signing>,
+    /// Session commitment used to verify that incoming envelopes belong to this attempt.
     commitment: [u8; 32],
     /// Outbound queue for each connected signer.
     peers: Vec<Option<Sender>>,
@@ -156,8 +173,8 @@ struct Session {
     sequence: Vec<u64>,
     /// Whether each signer has confirmed completion of the auxiliary phase.
     auxiliary_complete: Vec<bool>,
-    /// Whether each signer has confirmed saving its completed share.
-    stored: Vec<bool>,
+    /// Whether each signer has confirmed its result.
+    confirmed: Vec<bool>,
     /// Wallet public key from the first storage confirmation, checked against later confirmations.
     public_key: Option<Vec<u8>>,
     /// Current lifecycle state and, during execution, active phase.
@@ -166,18 +183,19 @@ struct Session {
 
 impl Session {
     /// Creates a session in `Joining` state with one tracking slot per manifest signer.
-    fn new(manifest: Manifest) -> Result<Self> {
+    fn new(manifest: Manifest, commitment: [u8; 32], signing: Option<protocol::Signing>) -> Self {
         let n = manifest.signers.len();
-        Ok(Self {
-            commitment: manifest.commitment()?,
+        Self {
+            signing,
+            commitment,
             manifest,
             peers: vec![None; n],
             sequence: vec![0; n],
             auxiliary_complete: vec![false; n],
-            stored: vec![false; n],
+            confirmed: vec![false; n],
             public_key: None,
             status: Status::Joining,
-        })
+        }
     }
 
     /// Verifies the sender and replay counter, then forwards a round or advances the session.
@@ -224,9 +242,20 @@ impl Session {
                     self.broadcast_start(Phase::Keygen)?;
                 }
             }
+            Payload::Signed { signature } => {
+                ensure!(
+                    self.status == Status::Running(Phase::Signing) && !self.confirmed[index],
+                    "unexpected signature"
+                );
+                self.signing
+                    .as_ref()
+                    .context("missing signing context")?
+                    .verify(signature)?;
+                self.confirm(index, envelope)?;
+            }
             Payload::Stored { public_key } => {
                 ensure!(
-                    self.status == Status::Running(Phase::Keygen) && !self.stored[index],
+                    self.status == Status::Running(Phase::Keygen) && !self.confirmed[index],
                     "unexpected share confirmation"
                 );
                 protocol::ethereum_address(public_key)?;
@@ -235,19 +264,22 @@ impl Session {
                     "signers reported different public keys"
                 );
                 // Forward the signed receipt so peers can check the public key themselves.
-                self.stored[index] = true;
-                self.broadcast_envelope(index, envelope)?;
-                if self.stored.iter().all(|stored| *stored) {
-                    self.status = Status::Ready;
-                    // Close the queues so socket tasks exit after sending the final receipts.
-                    self.peers.fill(None);
-                }
+                self.confirm(index, envelope)?;
             }
         }
         Ok(())
     }
 
-    /// Queues a start message for every signer after the session enters the given phase.
+    fn confirm(&mut self, index: usize, envelope: Envelope) -> Result<()> {
+        self.confirmed[index] = true;
+        self.broadcast_envelope(index, envelope)?;
+        if self.confirmed.iter().all(|done| *done) {
+            self.status = Status::Ready;
+            self.peers.fill(None);
+        }
+        Ok(())
+    }
+
     fn broadcast_start(&self, phase: Phase) -> Result<()> {
         for recipient in 0..self.peers.len() {
             self.deliver(recipient, ServerMessage::Start(phase))?;
@@ -284,7 +316,7 @@ impl Session {
         }
         self.status = Status::Aborted;
         for sender in self.peers.iter_mut().filter_map(Option::take) {
-            let _ = sender.try_send(ServerMessage::Error("wallet creation aborted".into()));
+            let _ = sender.try_send(ServerMessage::Error("wallet session aborted".into()));
         }
     }
 }

@@ -69,6 +69,7 @@ impl<'a> Session<'a> {
     pub(crate) async fn connect(
         url: &str,
         manifest: &'a Manifest,
+        signing: Option<(Manifest, protocol::Signing)>,
         commitment: [u8; 32],
         index: u16,
         identity: &'a LocalIdentity,
@@ -81,7 +82,11 @@ impl<'a> Session<'a> {
         let ServerMessage::Challenge(challenge) = read(&mut reader).await? else {
             bail!("expected coordinator challenge");
         };
-        let join = Join::new(manifest.clone(), index, challenge, &identity.signing)?;
+        let (wallet, context) = match signing {
+            Some((wallet, context)) => (wallet, Some(context)),
+            None => (manifest.clone(), None),
+        };
+        let join = Join::new(wallet, context, index, challenge, &identity.signing)?;
         write(&mut writer, &join).await?;
 
         let peer = || PeerContext {
@@ -141,23 +146,28 @@ impl<'a> Session<'a> {
     }
 
     /// Sends the local receipt and verifies that every signer reports the same public key.
-    pub(crate) async fn confirm_storage(&mut self, public_key: &[u8]) -> Result<()> {
-        self.writer
-            .send(Payload::Stored {
-                public_key: public_key.to_vec(),
-            })
-            .await?;
-        self.reader.confirmations[usize::from(self.reader.peer.index)] = Some(public_key.to_vec());
+    pub(crate) async fn confirm(&mut self, phase: Phase, result: &[u8]) -> Result<()> {
+        let payload = match phase {
+            Phase::Keygen => Payload::Stored {
+                public_key: result.to_vec(),
+            },
+            Phase::Signing => Payload::Signed {
+                signature: result.to_vec(),
+            },
+            Phase::Auxiliary => bail!("unexpected confirmation phase"),
+        };
+        self.writer.send(payload).await?;
+        self.reader.confirmations[usize::from(self.reader.peer.index)] = Some(result.to_vec());
         while self.reader.confirmations.iter().any(Option::is_none) {
             let envelope = self.reader.receive().await?;
-            self.reader.record_confirmation(envelope)?;
+            self.reader.record_confirmation(phase, envelope)?;
         }
         ensure!(
             self.reader
                 .confirmations
                 .iter()
-                .all(|confirmation| confirmation.as_deref() == Some(public_key)),
-            "signers reported different public keys"
+                .all(|confirmation| confirmation.as_deref() == Some(result)),
+            "signers reported different results"
         );
         Ok(())
     }
@@ -193,11 +203,11 @@ impl Reader<'_> {
             } = envelope.payload
             else {
                 ensure!(
-                    phase == Phase::Keygen,
+                    phase != Phase::Auxiliary,
                     "unexpected message during auxiliary generation"
                 );
                 // A peer can finish and send its receipt while this signer is still in keygen.
-                self.record_confirmation(envelope)?;
+                self.record_confirmation(phase, envelope)?;
                 continue;
             };
             ensure!(phase == actual, "received a message for another phase");
@@ -232,13 +242,15 @@ impl Reader<'_> {
     }
 
     /// Records the public key from a verified storage receipt and rejects duplicate receipts.
-    fn record_confirmation(&mut self, envelope: Envelope) -> Result<()> {
-        let Payload::Stored { public_key } = envelope.payload else {
-            bail!("expected a share storage confirmation");
+    fn record_confirmation(&mut self, phase: Phase, envelope: Envelope) -> Result<()> {
+        let result = match (phase, envelope.payload) {
+            (Phase::Keygen, Payload::Stored { public_key }) => public_key,
+            (Phase::Signing, Payload::Signed { signature }) => signature,
+            _ => bail!("unexpected confirmation"),
         };
         let slot = &mut self.confirmations[usize::from(envelope.sender)];
-        ensure!(slot.is_none(), "duplicate share confirmation");
-        *slot = Some(public_key);
+        ensure!(slot.is_none(), "duplicate confirmation");
+        *slot = Some(result);
         Ok(())
     }
 }

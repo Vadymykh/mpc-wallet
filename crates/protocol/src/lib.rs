@@ -1,4 +1,4 @@
-//! Versioned wallet creation messages shared by the coordinator and signers.
+//! Versioned wallet messages shared by the coordinator and signers.
 
 use anyhow::{Context, Result, ensure};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -74,6 +74,70 @@ pub enum Phase {
     Auxiliary,
     /// Generate each local key share and the shared wallet public key.
     Keygen,
+    Signing,
+}
+
+/// Public signing context. Participants are key generation indices in signing order.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Signing {
+    /// Fresh public nonce shared by all participants for this signing attempt.
+    pub nonce: [u8; 32],
+    /// Key generation indices in signing order. Each position is a session index.
+    pub participants: Vec<u16>,
+    /// Compressed SEC1 wallet public key used to verify the final signature.
+    pub public_key: Vec<u8>,
+    /// Keccak-256 hash of the prepared bytes agreed on by the signers.
+    pub digest: [u8; 32],
+}
+
+impl Signing {
+    /// Map dense signing indices to the selected wallet identities.
+    pub fn roster(&self, wallet: &Manifest) -> Result<Manifest> {
+        wallet.validate()?;
+        ensure!(
+            self.participants.len() == wallet.threshold as usize,
+            "expected exactly threshold participants"
+        );
+        ensure!(
+            self.public_key.len() == 33,
+            "expected compressed public key"
+        );
+        k256::PublicKey::from_sec1_bytes(&self.public_key)?;
+        let signers = self
+            .participants
+            .iter()
+            .map(|&i| wallet.signer(i).cloned())
+            .collect::<Result<_>>()?;
+        let roster = Manifest {
+            signers,
+            ..wallet.clone()
+        };
+        roster.validate()?;
+        Ok(roster)
+    }
+
+    pub fn commitment(&self, wallet: &Manifest) -> Result<[u8; 32]> {
+        Ok(Keccak256::digest(serde_json::to_vec(&(
+            "mpc-wallet/v1/sign",
+            wallet.commitment()?,
+            self,
+        ))?)
+        .into())
+    }
+
+    /// Verify compact low-S ECDSA and return the Ethereum recovery parity.
+    pub fn verify(&self, bytes: &[u8]) -> Result<u8> {
+        use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
+        let key = VerifyingKey::from_sec1_bytes(&self.public_key)?;
+        let signature = Signature::from_slice(bytes)?;
+        ensure!(signature.normalize_s().is_none(), "noncanonical signature");
+        let id = RecoveryId::trial_recovery_from_prehash(&key, &self.digest, &signature)?;
+        ensure!(
+            !id.is_x_reduced(),
+            "signature requires a fresh signing attempt"
+        );
+        Ok(id.to_byte())
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -81,41 +145,59 @@ pub enum Phase {
 pub struct Join {
     /// Full wallet configuration the signer is joining.
     pub manifest: Manifest,
-    /// Index of the joining signer in the manifest roster.
+    /// Signing context for this attempt, omitted during wallet creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing: Option<Signing>,
+    /// Index in the full roster during creation or the selected subset during signing.
     pub signer: u16,
-    /// Ed25519 signature over the manifest commitment, signer index, and challenge.
+    /// Ed25519 signature over the session commitment, signer index, and challenge.
     pub signature: Vec<u8>,
 }
 
 impl Join {
     pub fn new(
         manifest: Manifest,
+        signing: Option<Signing>,
         signer: u16,
         challenge: [u8; 32],
         key: &SigningKey,
     ) -> Result<Self> {
-        let signature = key.sign(&Self::transcript(&manifest, signer, challenge)?);
-        Ok(Self {
+        let mut join = Self {
             manifest,
+            signing,
             signer,
-            signature: signature.to_vec(),
-        })
+            signature: Vec::new(),
+        };
+        join.signature = key.sign(&join.transcript(challenge)?).to_vec();
+        Ok(join)
     }
 
-    pub fn verify(&self, challenge: [u8; 32]) -> Result<()> {
+    pub fn commitment(&self) -> Result<[u8; 32]> {
+        match &self.signing {
+            Some(signing) => signing.commitment(&self.manifest),
+            None => self.manifest.commitment(),
+        }
+    }
+
+    pub fn verify(&self, challenge: [u8; 32]) -> Result<Manifest> {
         self.manifest.validate()?;
+        let roster = match &self.signing {
+            Some(signing) => signing.roster(&self.manifest)?,
+            None => self.manifest.clone(),
+        };
         verify(
-            self.manifest.signer(self.signer)?,
-            &Self::transcript(&self.manifest, self.signer, challenge)?,
+            roster.signer(self.signer)?,
+            &self.transcript(challenge)?,
             &self.signature,
-        )
+        )?;
+        Ok(roster)
     }
 
-    fn transcript(manifest: &Manifest, signer: u16, challenge: [u8; 32]) -> Result<Vec<u8>> {
+    fn transcript(&self, challenge: [u8; 32]) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&(
             "mpc-wallet/v1/join",
-            manifest.commitment()?,
-            signer,
+            self.commitment()?,
+            self.signer,
             challenge,
         ))?)
     }
@@ -138,6 +220,10 @@ pub enum Payload {
     },
     /// The signer has finished its auxiliary protocol.
     AuxiliaryComplete,
+    Signed {
+        /// Compact ECDSA signature with 32-byte r followed by 32-byte low-s.
+        signature: Vec<u8>,
+    },
     /// The signer has saved its completed share locally.
     Stored {
         /// Compressed SEC1 wallet public key reported by the signer.
@@ -244,5 +330,56 @@ mod round_bytes {
     ) -> Result<Vec<u8>, D::Error> {
         let text = <&str>::deserialize(deserializer)?;
         STANDARD.decode(text).map_err(D::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signing_join_binds_digest_and_ordered_subset() -> Result<()> {
+        let keys = [1, 2, 3].map(|i| SigningKey::from_bytes(&[i; 32]));
+        let wallet = Manifest {
+            version: VERSION,
+            wallet_id: [4; 32],
+            threshold: 2,
+            signers: keys
+                .iter()
+                .enumerate()
+                .map(|(i, key)| Identity {
+                    signing: key.verifying_key().to_bytes(),
+                    encryption: [i as u8; 32],
+                })
+                .collect(),
+        };
+        let mut context = Signing {
+            nonce: [5; 32],
+            participants: vec![2, 0],
+            public_key: k256::SecretKey::from_slice(&[6; 32])?
+                .public_key()
+                .to_sec1_bytes()
+                .to_vec(),
+            digest: [7; 32],
+        };
+        let challenge = [8; 32];
+        let mut join = Join::new(
+            wallet.clone(),
+            Some(context.clone()),
+            0,
+            challenge,
+            &keys[2],
+        )?;
+        assert_eq!(
+            join.verify(challenge)?.signers,
+            [wallet.signers[2].clone(), wallet.signers[0].clone()]
+        );
+        join.signing.as_mut().unwrap().digest[0] ^= 1;
+        assert!(join.verify(challenge).is_err());
+        for invalid in [vec![0], vec![0, 0], vec![0, 3], vec![0, 1, 2]] {
+            context.participants = invalid;
+            assert!(context.roster(&wallet).is_err());
+        }
+        Ok(())
     }
 }

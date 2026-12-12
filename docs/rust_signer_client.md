@@ -1,6 +1,6 @@
 # Rust signer client
 
-The native Rust client runs CGGMP24 auxiliary generation and distributed key generation locally. Wallet creation requires every signer in the manifest. The threshold defines how many shares will be required for signing. Transaction signing is planned.
+The native Rust client runs CGGMP24 auxiliary generation and distributed key generation locally. Wallet creation requires every signer in the manifest. Signing requires exactly the configured threshold of participants.
 
 ## Local storage
 
@@ -17,3 +17,16 @@ The client encrypts identity and share files with `XChaCha20-Poly1305` using key
 - `init` creates a local signer identity and prints its public keys as JSON.
 - `manifest` creates a wallet manifest with a fresh wallet ID, a signing threshold, and an ordered roster of signer public identities.
 - `create` joins wallet creation through the coordinator, saves the local share, and prints the Ethereum address and compressed secp256k1 public key once all signers confirm storage.
+
+## Signing prepared bytes
+
+Generate one fresh nonce with `openssl rand -hex 32` and share it with the selected participants. Each participant runs the following command with their own local directory and the same manifest, ordered indices, nonce and prepared bytes.
+
+```sh
+cargo run -p signer-cli -- sign --directory local/alice --manifest wallet.json \
+  --participants 2,0 --nonce "$NONCE" --bytes "$HEX_PREIMAGE"
+```
+
+Indices start at zero in manifest order. The example selects Carol and Alice for a 2-of-3 wallet. Verify the bytes independently before unlocking the signer. The client hashes the decoded bytes once with Keccak-256, so supplying a digest would hash it again. The client prints a 65-byte hex signature containing 32-byte r, 32-byte low-s and one parity byte (0 or 1).
+
+Each signer reserves the nonce in a local `<wallet-id>.<nonce>.sign` file before connecting. Keep these files and generate a fresh nonce for every retry.

@@ -33,6 +33,27 @@ enum Command {
         #[arg(required = true)]
         identities: Vec<PathBuf>,
     },
+    /// Sign a prepared preimage with the selected wallet participants.
+    Sign {
+        /// Directory containing the encrypted identity and wallet share.
+        #[arg(long)]
+        directory: PathBuf,
+        /// Path to the wallet manifest agreed on during creation.
+        #[arg(long)]
+        manifest: PathBuf,
+        /// Ordered, comma-separated zero-based wallet indices.
+        #[arg(long, value_delimiter = ',', required = true)]
+        participants: Vec<u16>,
+        /// Fresh shared 32-byte session nonce in hex.
+        #[arg(long)]
+        nonce: String,
+        /// Prepared bytes in hex, before Keccak-256 hashing.
+        #[arg(long)]
+        bytes: String,
+        /// Coordinator WebSocket URL for the signing session.
+        #[arg(long, default_value = "ws://127.0.0.1:8080/v1/wallets/ws")]
+        coordinator: String,
+    },
     /// Participate in wallet creation using an agreed manifest.
     Create {
         /// Directory for the signer’s encrypted local files.
@@ -80,6 +101,42 @@ async fn main() -> Result<()> {
             };
             manifest.validate()?;
             println!("{}", serde_json::to_string_pretty(&manifest)?);
+        }
+        Command::Sign {
+            directory,
+            manifest,
+            participants,
+            nonce,
+            bytes,
+            coordinator,
+        } => {
+            let manifest: Manifest = serde_json::from_reader(File::open(manifest)?)?;
+            manifest.validate()?;
+            let mut session_nonce = [0; 32];
+            hex::decode_to_slice(nonce, &mut session_nonce)?;
+            let bytes = hex::decode(bytes.strip_prefix("0x").unwrap_or(&bytes))?;
+            eprintln!(
+                "Wallet manifest fingerprint: {}",
+                hex::encode(manifest.commitment()?)
+            );
+            eprintln!(
+                "Participants: {participants:?}\nSigning bytes: 0x{}",
+                hex::encode(&bytes)
+            );
+            let password = Zeroizing::new(rpassword::prompt_password(
+                "Verify the wallet, participants and bytes before entering your local passphrase: ",
+            )?);
+            let identity = LocalIdentity::load(&directory, password.as_bytes())?;
+            let request = signer::SignRequest {
+                manifest: &manifest,
+                nonce: session_nonce,
+                participants,
+                bytes: &bytes,
+            };
+            let signature = identity
+                .sign(&coordinator, request, &directory, password.as_bytes())
+                .await?;
+            println!("0x{}", hex::encode(signature));
         }
         Command::Create {
             directory,

@@ -55,6 +55,17 @@ struct StoredWallet {
     share: KeyShare<Secp256k1>,
 }
 
+pub struct SignRequest<'a> {
+    /// Wallet configuration that must match the locally stored share.
+    pub manifest: &'a Manifest,
+    /// Shared session nonce. Use a fresh value for every attempt, including retries.
+    pub nonce: [u8; 32],
+    /// Exactly the threshold number of distinct wallet roster indices in signing order.
+    pub participants: Vec<u16>,
+    /// Prepared signing preimage, hashed once with Keccak-256.
+    pub bytes: &'a [u8],
+}
+
 impl LocalIdentity {
     /// Generates enrollment keys, stores them in a local `identity.enc` file encrypted with
     /// the supplied password, and returns the public identity for enrollment.
@@ -102,6 +113,83 @@ impl LocalIdentity {
         }
     }
 
+    /// Returns r || s || yParity. Each attempt needs a fresh shared nonce.
+    pub async fn sign(
+        &self,
+        url: &str,
+        request: SignRequest<'_>,
+        directory: &Path,
+        password: &[u8],
+    ) -> Result<[u8; 65]> {
+        use sha3::{Digest, Keccak256};
+        let id = hex::encode(request.manifest.wallet_id);
+        let StoredWallet {
+            manifest,
+            index,
+            share,
+        } = storage::load(
+            &directory.join(format!("{id}.share.enc")),
+            password,
+            b"mpc-wallet share",
+        )?;
+        ensure!(
+            &manifest == request.manifest && manifest.signer(index)? == &self.public(),
+            "wallet or identity mismatch"
+        );
+        let hash = Keccak256::new_with_prefix(request.bytes);
+        let signing = protocol::Signing {
+            nonce: request.nonce,
+            participants: request.participants,
+            public_key: share
+                .core
+                .shared_public_key
+                .to_bytes(true)
+                .as_ref()
+                .to_vec(),
+            digest: hash.clone().finalize().into(),
+        };
+        let roster = signing.roster(&manifest)?;
+        let position = signing
+            .participants
+            .iter()
+            .position(|&i| i == index)
+            .context("local signer not selected")? as u16;
+        let commitment = signing.commitment(&manifest)?;
+        fs::File::create_new(directory.join(format!("{id}.{}.sign", hex::encode(signing.nonce))))
+            .context("reserving signing attempt (use a fresh nonce for retries)")?
+            .sync_all()?;
+        tokio::time::timeout(CREATION_TIMEOUT, async {
+            let mut session = transport::Session::connect(
+                url,
+                &roster,
+                Some((manifest, signing.clone())),
+                commitment,
+                position,
+                self,
+            )
+            .await?;
+            session.wait_for(Phase::Signing).await?;
+            let eid = execution_id(commitment, b"signing");
+            let data = cggmp24::DataToSign::from_different_digest(hash);
+            let signature = cggmp24::signing(
+                ExecutionId::new(&eid),
+                position,
+                &signing.participants,
+                &share,
+            )
+            .sign(&mut OsRng, session.party(Phase::Signing), &data)
+            .await
+            .context("CGGMP24 signing failed")?;
+            let mut output = [0; 65];
+            signature.normalize_s().write_to_slice(&mut output[..64]);
+            output[64] = signing.verify(&output[..64])?;
+            session.confirm(Phase::Signing, &output[..64]).await?;
+            Ok(output)
+        })
+        .await
+        .context("signing timed out")?
+    }
+
     /// Runs CGGMP24 auxiliary generation and distributed key generation as a signer in `manifest`.
     /// Encrypts and saves the resulting local share in `directory` using `password`, then returns
     /// the public wallet once all signers confirm they saved their shares.
@@ -135,7 +223,7 @@ impl LocalIdentity {
         });
         tokio::time::timeout(CREATION_TIMEOUT + Duration::from_secs(15), async {
             let mut session =
-                transport::Session::connect(url, &manifest, commitment, index, self).await?;
+                transport::Session::connect(url, &manifest, None, commitment, index, self).await?;
             session.wait_for(Phase::Auxiliary).await?;
             let count = manifest.signers.len() as u16;
             let mut rng = OsRng;
@@ -173,7 +261,7 @@ impl LocalIdentity {
                 },
             )?;
             // Announce storage only after the encrypted share file has been saved.
-            session.confirm_storage(&public_key).await?;
+            session.confirm(Phase::Keygen, &public_key).await?;
             Ok(Wallet {
                 public_key,
                 address,
