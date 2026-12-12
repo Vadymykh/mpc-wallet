@@ -15,8 +15,13 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::{fs, io::Write, path::Path};
 use zeroize::Zeroizing;
 
+/// Format marker at the start of each encrypted record.
 const MAGIC: &[u8] = b"MPCW1";
+
+/// Length in bytes of the random Argon2 salt.
 const SALT_SIZE: usize = 16;
+
+/// Length in bytes of the XChaCha20-Poly1305 nonce.
 const NONCE_SIZE: usize = 24;
 
 /// Encrypts a local record and publishes it at the target path without replacing an existing file.

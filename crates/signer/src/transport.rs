@@ -1,4 +1,8 @@
-use crate::{Encryption, LocalIdentity};
+//! Connects CGGMP24 rounds to the coordinator over WebSockets.
+//! Authenticates relay envelopes, rejects replays, encrypts private messages with HPKE,
+//! and collects peer confirmations.
+
+use crate::{LocalIdentity, identity::Encryption};
 use anyhow::{Context, Result, bail, ensure};
 use cggmp24::round_based::{Incoming, MessageDestination, MessageType, MpcParty, Outgoing};
 use futures_util::{
@@ -8,7 +12,9 @@ use futures_util::{
 use hpke::{
     Deserializable, Kem, OpModeR, OpModeS, Serializable, aead::ChaCha20Poly1305, kdf::HkdfSha256,
 };
-use protocol::{Envelope, Join, MAX_FRAME, Manifest, Payload, Phase, ServerMessage};
+use protocol::{
+    Destination, Envelope, Join, MAX_FRAME, Manifest, Payload, Phase, ServerMessage, Signing,
+};
 use rand::rngs::OsRng;
 use serde::{Serialize, de::DeserializeOwned};
 use std::io;
@@ -18,27 +24,88 @@ use tokio_tungstenite::{
     tungstenite::{Message, protocol::WebSocketConfig},
 };
 
+/// WebSocket connection to the coordinator over plain TCP or TLS.
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// HPKE context label shared by the sender and recipient of a private round message.
 const HPKE_INFO: &[u8] = b"mpc-wallet/v1/private-round";
 
 /// Signer connection that adapts WebSocket traffic to CGGMP24 rounds.
 pub(crate) struct Session<'a> {
-    /// Incoming relay messages and peer storage confirmations.
+    /// Incoming relay messages and peer result confirmations.
     reader: Reader<'a>,
     /// Outgoing signed messages for this signer.
     writer: Writer<'a>,
 }
 
 /// Wallet configuration and local credentials used by both socket halves.
-struct PeerContext<'a> {
-    /// Agreed signer roster used to verify senders and look up recipient keys.
-    manifest: &'a Manifest,
-    /// Manifest hash used to bind envelopes to this wallet attempt.
+pub(crate) struct SessionConfig<'a> {
+    /// Original wallet manifest with all signers in key generation order.
+    wallet: &'a Manifest,
+    /// Public signing request, absent during wallet creation.
+    signing: Option<&'a Signing>,
+    /// All wallet signers during creation or the selected signers in request order during signing.
+    roster: Manifest,
+    /// Digest binding the session to the wallet and any signing request.
     commitment: [u8; 32],
-    /// Local signer position in the roster.
+    /// Local signer’s zero-based position in the active roster.
     index: u16,
-    /// Local keys for signing envelopes and decrypting private rounds.
+    /// Local keys used to sign messages and decrypt private rounds.
     identity: &'a LocalIdentity,
+}
+
+impl<'a> SessionConfig<'a> {
+    /// Validate the wallet manifest and locate the local signer in the full roster.
+    pub(crate) fn creation(wallet: &'a Manifest, identity: &'a LocalIdentity) -> Result<Self> {
+        wallet.validate()?;
+        Self::new(wallet, None, identity)
+    }
+
+    /// Validate the selected participants and reject requests that exclude the local signer.
+    pub(crate) fn signing(
+        wallet: &'a Manifest,
+        signing: &'a Signing,
+        identity: &'a LocalIdentity,
+    ) -> Result<Self> {
+        Self::new(wallet, Some(signing), identity)
+    }
+
+    /// Derive the roster, commitment, and local position from the same session inputs.
+    fn new(
+        wallet: &'a Manifest,
+        signing: Option<&'a Signing>,
+        identity: &'a LocalIdentity,
+    ) -> Result<Self> {
+        let (roster, commitment) = match signing {
+            Some(request) => (request.roster(wallet)?, request.commitment(wallet)?),
+            None => (wallet.clone(), wallet.commitment()?),
+        };
+        let public = identity.public();
+        let index = roster
+            .signers
+            .iter()
+            .position(|signer| signer == &public)
+            .context("local identity is absent from the session roster")?
+            as u16;
+        Ok(Self {
+            wallet,
+            signing,
+            roster,
+            commitment,
+            index,
+            identity,
+        })
+    }
+
+    /// Position in the active roster, which follows participant order during signing.
+    pub(crate) fn index(&self) -> u16 {
+        self.index
+    }
+
+    /// Return the digest used to authenticate envelopes and derive CGGMP24 execution IDs.
+    pub(crate) fn commitment(&self) -> [u8; 32] {
+        self.commitment
+    }
 }
 
 /// Authenticates incoming envelopes and decodes round messages for CGGMP24.
@@ -46,10 +113,10 @@ struct Reader<'a> {
     /// Receive half of the coordinator WebSocket.
     socket: SplitStream<Socket>,
     /// Wallet and signer context used to protect relay messages.
-    peer: PeerContext<'a>,
+    peer: &'a SessionConfig<'a>,
     /// Highest sequence seen from each roster member. Private traffic can leave gaps.
     sequences: Vec<u64>,
-    /// Reported wallet public key for each signer that has confirmed local storage.
+    /// Public key or signature reported by each participant, indexed by session position.
     confirmations: Vec<Option<Vec<u8>>>,
 }
 
@@ -58,7 +125,7 @@ struct Writer<'a> {
     /// Send half of the coordinator WebSocket.
     socket: SplitSink<Socket, Message>,
     /// Wallet and signer context used to protect relay messages.
-    peer: PeerContext<'a>,
+    peer: &'a SessionConfig<'a>,
     /// Last outgoing envelope sequence, incremented before each send.
     sequence: u64,
 }
@@ -66,14 +133,7 @@ struct Writer<'a> {
 impl<'a> Session<'a> {
     /// Opens a WebSocket and sends a signed join in response to the coordinator's
     /// challenge, binding the join to this manifest and signer index.
-    pub(crate) async fn connect(
-        url: &str,
-        manifest: &'a Manifest,
-        signing: Option<(Manifest, protocol::Signing)>,
-        commitment: [u8; 32],
-        index: u16,
-        identity: &'a LocalIdentity,
-    ) -> Result<Self> {
+    pub(crate) async fn connect(url: &str, peer: &'a SessionConfig<'a>) -> Result<Self> {
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_FRAME))
             .max_frame_size(Some(MAX_FRAME));
@@ -82,29 +142,25 @@ impl<'a> Session<'a> {
         let ServerMessage::Challenge(challenge) = read(&mut reader).await? else {
             bail!("expected coordinator challenge");
         };
-        let (wallet, context) = match signing {
-            Some((wallet, context)) => (wallet, Some(context)),
-            None => (manifest.clone(), None),
-        };
-        let join = Join::new(wallet, context, index, challenge, &identity.signing)?;
+        let join = Join::new(
+            peer.wallet.clone(),
+            peer.signing.cloned(),
+            peer.index,
+            challenge,
+            &peer.identity.signing,
+        )?;
         write(&mut writer, &join).await?;
-
-        let peer = || PeerContext {
-            manifest,
-            commitment,
-            index,
-            identity,
-        };
+        let count = peer.roster.signers.len();
         Ok(Self {
             reader: Reader {
                 socket: reader,
-                peer: peer(),
-                sequences: vec![0; manifest.signers.len()],
-                confirmations: vec![None; manifest.signers.len()],
+                peer,
+                sequences: vec![0; count],
+                confirmations: vec![None; count],
             },
             writer: Writer {
                 socket: writer,
-                peer: peer(),
+                peer,
                 sequence: 0,
             },
         })
@@ -180,7 +236,7 @@ impl Reader<'_> {
         let ServerMessage::Relay(envelope) = read(&mut self.socket).await? else {
             bail!("expected a relayed signer message");
         };
-        envelope.verify(self.peer.manifest, self.peer.commitment)?;
+        envelope.verify(&self.peer.roster, self.peer.commitment)?;
         ensure!(
             envelope.sender != self.peer.index,
             "unexpected message from self"
@@ -197,8 +253,7 @@ impl Reader<'_> {
             let envelope = self.receive().await?;
             let Payload::Round {
                 phase: actual,
-                recipient,
-                encapsulated_key,
+                destination,
                 bytes,
             } = envelope.payload
             else {
@@ -211,9 +266,16 @@ impl Reader<'_> {
                 continue;
             };
             ensure!(phase == actual, "received a message for another phase");
-            let (bytes, msg_type) = match (recipient, encapsulated_key) {
-                (None, None) => (bytes, MessageType::Broadcast),
-                (Some(recipient), Some(encapsulated_key)) if recipient == self.peer.index => {
+            let (bytes, msg_type) = match destination {
+                Destination::Broadcast => (bytes, MessageType::Broadcast),
+                Destination::Private {
+                    recipient,
+                    encapsulated_key,
+                } => {
+                    ensure!(
+                        recipient == self.peer.index,
+                        "invalid round message destination"
+                    );
                     let enc = <Encryption as Kem>::EncappedKey::from_bytes(&encapsulated_key)?;
                     let mut receiver =
                         hpke::setup_receiver::<ChaCha20Poly1305, HkdfSha256, Encryption>(
@@ -224,12 +286,11 @@ impl Reader<'_> {
                         )?;
                     (receiver.open(&bytes, b"")?, MessageType::P2P)
                 }
-                _ => bail!("invalid round message destination"),
             };
             // Combine the per-sender sequence and roster index into a unique round message ID.
             let id = envelope
                 .sequence
-                .checked_mul(self.peer.manifest.signers.len() as u64)
+                .checked_mul(self.peer.roster.signers.len() as u64)
                 .and_then(|id| id.checked_add(u64::from(envelope.sender)))
                 .context("round message ID overflow")?;
             return Ok(Incoming {
@@ -273,10 +334,10 @@ impl Writer<'_> {
     /// Encrypts private rounds before signing the envelope. Broadcasts need only the signature.
     async fn round<M: Serialize>(&mut self, phase: Phase, message: Outgoing<M>) -> Result<()> {
         let bytes = serde_json::to_vec(&message.msg)?;
-        let (recipient, encapsulated_key, bytes) = match message.recipient {
-            MessageDestination::AllParties => (None, None, bytes),
+        let (destination, bytes) = match message.recipient {
+            MessageDestination::AllParties => (Destination::Broadcast, bytes),
             MessageDestination::OneParty(recipient) => {
-                let public = &self.peer.manifest.signer(recipient)?.encryption;
+                let public = &self.peer.roster.signer(recipient)?.encryption;
                 let public = <Encryption as Kem>::PublicKey::from_bytes(public)?;
                 let (enc, mut context) =
                     hpke::setup_sender::<ChaCha20Poly1305, HkdfSha256, Encryption, _>(
@@ -286,16 +347,17 @@ impl Writer<'_> {
                         &mut OsRng,
                     )?;
                 (
-                    Some(recipient),
-                    Some(enc.to_bytes().to_vec()),
+                    Destination::Private {
+                        recipient,
+                        encapsulated_key: enc.to_bytes().to_vec(),
+                    },
                     context.seal(&bytes, b"")?,
                 )
             }
         };
         self.send(Payload::Round {
             phase,
-            recipient,
-            encapsulated_key,
+            destination,
             bytes,
         })
         .await

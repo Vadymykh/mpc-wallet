@@ -1,3 +1,5 @@
+//! Starts the Axum coordinator and binds its WebSocket endpoint.
+
 use anyhow::Result;
 use std::net::SocketAddr;
 

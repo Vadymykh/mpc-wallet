@@ -1,3 +1,6 @@
+//! Native commands for signer enrollment, manifest generation, wallet creation,
+//! and signing precomputed digests with locally stored shares.
+
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use protocol::{Identity, Manifest, VERSION};
@@ -33,7 +36,7 @@ enum Command {
         #[arg(required = true)]
         identities: Vec<PathBuf>,
     },
-    /// Sign a prepared preimage with the selected wallet participants.
+    /// Sign a precomputed digest with the selected wallet participants.
     Sign {
         /// Directory containing the encrypted identity and wallet share.
         #[arg(long)]
@@ -47,9 +50,9 @@ enum Command {
         /// Fresh shared 32-byte session nonce in hex.
         #[arg(long)]
         nonce: String,
-        /// Prepared bytes in hex, before Keccak-256 hashing.
+        /// 32-byte signing digest in hex, optionally prefixed with 0x.
         #[arg(long)]
-        bytes: String,
+        digest: String,
         /// Coordinator WebSocket URL for the signing session.
         #[arg(long, default_value = "ws://127.0.0.1:8080/v1/wallets/ws")]
         coordinator: String,
@@ -107,31 +110,36 @@ async fn main() -> Result<()> {
             manifest,
             participants,
             nonce,
-            bytes,
+            digest,
             coordinator,
         } => {
             let manifest: Manifest = serde_json::from_reader(File::open(manifest)?)?;
             manifest.validate()?;
             let mut session_nonce = [0; 32];
             hex::decode_to_slice(nonce, &mut session_nonce)?;
-            let bytes = hex::decode(bytes.strip_prefix("0x").unwrap_or(&bytes))?;
+            let mut signing_digest = [0; 32];
+            hex::decode_to_slice(
+                digest.strip_prefix("0x").unwrap_or(&digest),
+                &mut signing_digest,
+            )
+            .context("expected a 32-byte hex digest")?;
             eprintln!(
                 "Wallet manifest fingerprint: {}",
                 hex::encode(manifest.commitment()?)
             );
             eprintln!(
-                "Participants: {participants:?}\nSigning bytes: 0x{}",
-                hex::encode(&bytes)
+                "Participants: {participants:?}\nSigning digest: 0x{}",
+                hex::encode(signing_digest)
             );
             let password = Zeroizing::new(rpassword::prompt_password(
-                "Verify the wallet, participants and bytes before entering your local passphrase: ",
+                "Verify the wallet, participants and digest before entering your local passphrase: ",
             )?);
             let identity = LocalIdentity::load(&directory, password.as_bytes())?;
             let request = signer::SignRequest {
                 manifest: &manifest,
                 nonce: session_nonce,
                 participants,
-                bytes: &bytes,
+                digest: signing_digest,
             };
             let signature = identity
                 .sign(&coordinator, request, &directory, password.as_bytes())

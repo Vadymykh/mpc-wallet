@@ -13,6 +13,6 @@ The coordinator keeps session state and public wallet metadata in memory. A disc
 
 ## Signing
 
-The same endpoint accepts a signed join with a signing context. It binds the wallet manifest, ordered subset, shared session nonce, compressed wallet public key and Keccak-256 digest to the attempt. The coordinator uses the public key supplied by the signers, so signing works after a coordinator restart. Each signer checks the manifest against its encrypted local record and derives the key from its share.
+The same endpoint accepts a signed join with a signing context. It binds the wallet manifest, ordered subset, shared session nonce, compressed wallet public key and precomputed signing digest to the attempt. The coordinator uses the public key supplied by the signers, so signing works after a coordinator restart. Each signer checks the manifest against its encrypted local record and derives the key from its share.
 
 Only the selected participants join. Their positions in the ordered subset identify them during signing. The coordinator verifies each final signature against the agreed key and digest and relays the signed confirmations. Clients require identical verified results from every participant.

@@ -1,3 +1,5 @@
+//! Tests fresh 2-of-3 wallet creation, encrypted share storage, and wallet ID reuse rejection.
+
 mod common;
 use anyhow::Result;
 use common::{Clients, PASSWORDS};
@@ -40,5 +42,7 @@ async fn creates_two_of_three_wallet() -> Result<()> {
             .is_err()
     );
 
-    common::publish(temp, &manifest, &alice)
+    common::publish(temp, &manifest, &alice)?;
+    println!("New wallet address: {}", alice.address);
+    Ok(())
 }
