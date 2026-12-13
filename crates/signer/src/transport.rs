@@ -25,7 +25,7 @@ use tokio_tungstenite::{
 };
 
 /// WebSocket connection to the coordinator over plain TCP or TLS.
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// HPKE context label shared by the sender and recipient of a private round message.
 const HPKE_INFO: &[u8] = b"mpc-wallet/v1/private-round";
@@ -365,7 +365,10 @@ impl Writer<'_> {
 }
 
 /// Serializes a protocol message as JSON and sends it in a size-checked binary frame.
-async fn write(socket: &mut SplitSink<Socket, Message>, message: &impl Serialize) -> Result<()> {
+pub(crate) async fn write(
+    socket: &mut SplitSink<Socket, Message>,
+    message: &impl Serialize,
+) -> Result<()> {
     let bytes = serde_json::to_vec(message)?;
     ensure!(bytes.len() <= MAX_FRAME, "outgoing frame too large");
     socket.send(Message::Binary(bytes.into())).await?;
@@ -374,7 +377,7 @@ async fn write(socket: &mut SplitSink<Socket, Message>, message: &impl Serialize
 
 /// Skips ping and pong frames and decodes the next binary frame as a coordinator message.
 /// Surfaces coordinator errors and disconnects to the caller.
-async fn read(socket: &mut SplitStream<Socket>) -> Result<ServerMessage> {
+pub(crate) async fn read(socket: &mut SplitStream<Socket>) -> Result<ServerMessage> {
     while let Some(message) = socket.next().await {
         match message? {
             Message::Binary(bytes) => match serde_json::from_slice(&bytes)? {

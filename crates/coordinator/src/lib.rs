@@ -1,6 +1,7 @@
 //! In-memory coordinator for wallet creation and signing.
 
 mod session;
+mod workflow;
 
 use anyhow::{Context, Result, bail};
 use axum::{
@@ -20,7 +21,8 @@ use std::time::Duration;
 /// Build the WebSocket router with an empty session registry.
 pub fn app() -> Router {
     Router::new()
-        .route("/v1/wallets/ws", get(upgrade))
+        .route("/v1/wallets/ws", get(workflow::upgrade))
+        .route("/v1/wallets/ws/relay", get(upgrade))
         .with_state(Sessions::default())
 }
 
@@ -66,7 +68,7 @@ async fn connection(socket: &mut WebSocket, sessions: &Sessions) -> Result<()> {
                 message = receive::<Envelope>(socket) => {
                     let message = message?;
                     let mut sessions = sessions.lock().await;
-                    let session = sessions.get_mut(&session_id).context("missing session")?;
+                    let session = sessions.sessions.get_mut(&session_id).context("missing session")?;
                     session.relay(signer, message)?;
                 }
             }
@@ -75,7 +77,7 @@ async fn connection(socket: &mut WebSocket, sessions: &Sessions) -> Result<()> {
     .await;
 
     // Losing a signer aborts an unfinished attempt. Ready sessions retain their metadata.
-    if let Some(session) = sessions.lock().await.get_mut(&session_id) {
+    if let Some(session) = sessions.lock().await.sessions.get_mut(&session_id) {
         session.abort();
     }
     result?

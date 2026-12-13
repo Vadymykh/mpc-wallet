@@ -3,6 +3,7 @@
 mod manifest;
 mod message;
 mod signing;
+pub mod workflow;
 
 pub use manifest::{Identity, Manifest};
 pub use message::{Destination, Envelope, Join, Payload, Phase, ServerMessage};

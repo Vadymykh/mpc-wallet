@@ -8,14 +8,15 @@ use std::fs;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn creates_two_of_three_wallet() -> Result<()> {
-    let temp = common::staging_dir()?;
+    let temp = tempfile::tempdir()?;
     let url = common::coordinator_url().await?;
-    let (manifest, [alice, bob, carol]) = common::create(temp.path(), &url).await?;
+    let clients = Clients::new(temp.path())?;
+    let (manifest, [alice, bob, carol]) = clients.create(&url).await?;
     let wallet_id = manifest.wallet_id;
     let Clients {
         directories,
         identities,
-    } = Clients::load(temp.path())?;
+    } = clients;
     assert!(LocalIdentity::load(&directories[0], PASSWORDS[1]).is_err());
 
     assert_eq!(alice, bob);
@@ -42,7 +43,50 @@ async fn creates_two_of_three_wallet() -> Result<()> {
             .is_err()
     );
 
-    common::publish(temp, &manifest, &alice)?;
     println!("New wallet address: {}", alice.address);
+    Ok(())
+}
+
+/// A roster entry grants preview access only. The first unsolicited event would fail this test.
+#[tokio::test]
+async fn manual_membership() -> Result<()> {
+    use protocol::{
+        Manifest,
+        workflow::{Event, Request},
+    };
+    use signer::Client;
+    let temp = tempfile::tempdir()?;
+    let clients = Clients::new(temp.path())?;
+    let url = common::coordinator_url().await?;
+    let nonce = rand::random();
+    let wallet = Manifest::derive(
+        clients
+            .identities
+            .iter()
+            .map(LocalIdentity::public)
+            .collect(),
+        2,
+        nonce,
+    )?;
+    let mut a = Client::connect(&url, &clients.identities[0]).await?;
+    let mut b = Client::connect(&url, &clients.identities[1]).await?;
+    assert!(matches!(a.next().await?, Event::Synced));
+    assert!(matches!(b.next().await?, Event::Synced));
+    a.join(wallet.clone(), nonce).await?;
+    assert!(matches!(a.next().await?, Event::Group(g) if g.joined.len()==1));
+    b.inspect(wallet.wallet_id).await?;
+    assert!(matches!(b.next().await?, Event::Preview(g) if g.wallet == wallet));
+    a.join(wallet.clone(), nonce).await?;
+    assert!(matches!(a.next().await?, Event::Group(g) if g.joined.len()==1));
+    b.join(wallet.clone(), nonce).await?;
+    assert!(matches!(b.next().await?, Event::Group(g) if g.joined.len()==2));
+    assert!(matches!(a.next().await?, Event::Group(g) if g.joined.len()==2));
+    let request = Request {
+        id: rand::random(),
+        digest: rand::random(),
+        json: "{}".into(),
+    };
+    b.approve(wallet, request).await?;
+    assert!(matches!(b.next().await?, Event::Error(e) if e.contains("not created")));
     Ok(())
 }

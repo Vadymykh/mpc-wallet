@@ -1,5 +1,7 @@
 //! Client-side CGGMP24 wallet creation and signing.
 
+mod client;
+pub use client::Client;
 mod identity;
 mod signing;
 mod storage;

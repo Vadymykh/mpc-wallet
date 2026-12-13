@@ -1,18 +1,21 @@
 # Rust coordinator
 
-The Axum coordinator relays wallet creation and signing messages. Signers run CGGMP24 locally and keep their private keys and shares on their own devices.
+The Axum server keeps public workflow state in memory. Signers run CGGMP24 locally. Use WSS outside loopback and route both WebSocket paths through the same proxy.
 
-## Wallet creation
+## Authenticated control connection
 
-1. **Agree on a manifest.** The signers agree on a wallet ID, signing threshold, and ordered roster. Every roster member joins creation, including all three signers for a 2-of-3 wallet.
-2. **Connect and authenticate.** Each signer connects to the coordinator WebSocket endpoint `/v1/wallets/ws`. The coordinator sends a fresh `Challenge`. The signer responds with a `Join` containing the manifest, roster index, and an Ed25519 signature binding both to the challenge. The coordinator verifies the signature and requires the same manifest from every signer.
-3. **Run CGGMP24.** Once everyone joins, the coordinator starts `auxiliary` generation. When all signers report completion, it starts `key` generation. In both phases it checks signatures and sequence numbers, then forwards broadcasts and routes HPKE-encrypted private messages to their intended recipients.
-4. **Confirm storage.** Each signer saves its encrypted share locally and sends a signed `Stored` receipt with the wallet public key. The coordinator marks the wallet ready when every signer reports the same valid key.
+At `/v1/wallets/ws` a fresh challenge authenticates the Ed25519 and X25519 public identity. Each identity has one live control connection. A snapshot of joined wallets and transactions ends with `Synced`. Later events carry the same state. Disconnecting clears readiness and preserves membership and approvals until server shutdown.
 
-The coordinator keeps session state and public wallet metadata in memory. A disconnect or timeout aborts an unfinished session. A retry uses a fresh wallet ID.
+A wallet ID commits to the sorted public identities, threshold and a public 32-byte nonce. Only roster members can inspect a wallet. Inspection does not subscribe them. The signed join initializes or finds the group, subscribes the member and authorizes creation. Only joined members receive events.
 
-## Signing
+## Scheduling
 
-The same endpoint accepts a signed join with a signing context. It binds the wallet manifest, ordered subset, shared session nonce, compressed wallet public key and precomputed signing digest to the attempt. The coordinator uses the public key supplied by the signers, so signing works after a coordinator restart. Each signer checks the manifest against its encrypted local record and derives the key from its share.
+Every participant must join and be ready before creation. All signers must confirm local share storage with the same public key before the wallet becomes usable. Failed creation requires a new wallet nonce.
 
-Only the selected participants join. Their positions in the ordered subset identify them during signing. The coordinator verifies each final signature against the agreed key and digest and relays the signed confirmations. Clients require identical verified results from every participant.
+For a created wallet the first signed approval prepares an immutable request. Later approvals must match its ID, JSON and digest. The server counts each signer once. It selects the first eligible request and exactly the threshold number of ready approvers in approval order. Other requests wait. Each attempt gets a fresh nonce. Failure preserves approvals and clears readiness for that request.
+
+## MPC relay
+
+At `/v1/wallets/ws/relay` signers authenticate again against the scheduled attempt commitment. Unscheduled sessions are rejected. The relay checks signatures, sequence numbers and phase transitions. It forwards broadcasts and routes HPKE ciphertext to its recipient. Creation runs auxiliary generation then key generation. Signing uses the confirmed wallet public key. The coordinator verifies matching results from all selected signers and publishes the signature with recovery parity.
+
+The coordinator cannot resume previously created wallets after a restart. Durable recovery is deferred to the persistence phase.

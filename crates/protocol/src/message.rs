@@ -186,7 +186,7 @@ impl Envelope {
 }
 
 /// Check an Ed25519 signature against the enrolled identity.
-fn verify(identity: &Identity, bytes: &[u8], signature: &[u8]) -> Result<()> {
+pub(crate) fn verify(identity: &Identity, bytes: &[u8], signature: &[u8]) -> Result<()> {
     VerifyingKey::from_bytes(&identity.signing)?
         .verify_strict(bytes, &Signature::from_slice(signature)?)?;
     Ok(())
