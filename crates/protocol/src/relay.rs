@@ -1,9 +1,9 @@
 //! Defines the WebSocket messages exchanged by signers and the coordinator.
-//! Signs and verifies challenge responses and relay envelopes for each session.
+//! Signs and verifies relay envelopes for each session.
 
-use crate::{Identity, Manifest, Signing};
-use anyhow::{Result, ensure};
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use crate::{Identity, authentication::verify};
+use anyhow::{Context, Result, ensure};
+use ed25519_dalek::{Signer, SigningKey};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -17,73 +17,6 @@ pub enum Phase {
     Signing,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-/// Challenge response proving that a signer controls a key in the manifest.
-pub struct Join {
-    /// Full wallet configuration the signer is joining.
-    pub manifest: Manifest,
-    /// Signing context for this attempt, omitted during wallet creation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signing: Option<Signing>,
-    /// Index in the full roster during creation or the selected subset during signing.
-    pub signer: u16,
-    /// Ed25519 signature over the session commitment, signer index, and challenge.
-    pub signature: Vec<u8>,
-}
-
-impl Join {
-    /// Sign the coordinator challenge for this session and signer position.
-    pub fn new(
-        manifest: Manifest,
-        signing: Option<Signing>,
-        signer: u16,
-        challenge: [u8; 32],
-        key: &SigningKey,
-    ) -> Result<Self> {
-        let mut join = Self {
-            manifest,
-            signing,
-            signer,
-            signature: Vec::new(),
-        };
-        join.signature = key.sign(&join.transcript(challenge)?).to_vec();
-        Ok(join)
-    }
-
-    /// Commit to the wallet manifest and, for signing, the agreed signing context.
-    pub fn commitment(&self) -> Result<[u8; 32]> {
-        match &self.signing {
-            Some(signing) => signing.commitment(&self.manifest),
-            None => self.manifest.commitment(),
-        }
-    }
-
-    /// Verify the challenge response and return the roster for this session.
-    pub fn verify(&self, challenge: [u8; 32]) -> Result<Manifest> {
-        self.manifest.validate()?;
-        let roster = match &self.signing {
-            Some(signing) => signing.roster(&self.manifest)?,
-            None => self.manifest.clone(),
-        };
-        verify(
-            roster.signer(self.signer)?,
-            &self.transcript(challenge)?,
-            &self.signature,
-        )?;
-        Ok(roster)
-    }
-
-    /// Encode the session commitment, signer position, and challenge for signing.
-    fn transcript(&self, challenge: [u8; 32]) -> Result<Vec<u8>> {
-        Ok(serde_json::to_vec(&(
-            "mpc-wallet/v1/join",
-            self.commitment()?,
-            self.signer,
-            challenge,
-        ))?)
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 /// A private round always carries the HPKE key for its recipient.
 pub enum Destination {
@@ -91,7 +24,7 @@ pub enum Destination {
     Broadcast,
     /// Relay the HPKE ciphertext to a single signer.
     Private {
-        /// Zero-based position in the active session roster.
+        /// Zero-based position in the session.
         recipient: u16,
         /// HPKE encapsulated key the recipient uses to open the ciphertext.
         encapsulated_key: Vec<u8>,
@@ -101,7 +34,7 @@ pub enum Destination {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 /// Content carried inside a signed signer envelope.
 pub enum Payload {
-    /// A CGGMP24 round message for a single peer or the full roster.
+    /// A CGGMP24 round message for a single peer or all signers.
     Round {
         /// Execution phase that produced this message.
         phase: Phase,
@@ -129,8 +62,8 @@ pub enum Payload {
 /// Authenticated signer message bound to a particular session.
 pub struct Envelope {
     /// Keccak-256 commitment to the wallet manifest and any signing context.
-    pub manifest: [u8; 32],
-    /// Index of the sender in the active session roster.
+    pub session_commitment: [u8; 32],
+    /// Index of the sender in the session.
     pub sender: u16,
     /// Increasing per-sender counter used to reject replays.
     pub sequence: u64,
@@ -143,14 +76,14 @@ pub struct Envelope {
 impl Envelope {
     /// Sign a payload with its session commitment, sender index, and sequence number.
     pub fn new(
-        manifest: [u8; 32],
+        session_commitment: [u8; 32],
         sender: u16,
         sequence: u64,
         payload: Payload,
         key: &SigningKey,
     ) -> Result<Self> {
         let mut envelope = Self {
-            manifest,
+            session_commitment,
             sender,
             sequence,
             payload,
@@ -160,14 +93,16 @@ impl Envelope {
         Ok(envelope)
     }
 
-    /// Check the session commitment and authenticate the sender against the roster.
-    pub fn verify(&self, manifest: &Manifest, commitment: [u8; 32]) -> Result<()> {
+    /// Check the session commitment and authenticate the sender against the session signers.
+    pub fn verify(&self, signers: &[Identity], commitment: [u8; 32]) -> Result<()> {
         ensure!(
-            self.manifest == commitment,
-            "message belongs to a different wallet"
+            self.session_commitment == commitment,
+            "message belongs to a different session"
         );
         verify(
-            manifest.signer(self.sender)?,
+            signers
+                .get(usize::from(self.sender))
+                .context("unknown signer")?,
             &self.transcript()?,
             &self.signature,
         )
@@ -177,7 +112,7 @@ impl Envelope {
     fn transcript(&self) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&(
             "mpc-wallet/v1/envelope",
-            self.manifest,
+            self.session_commitment,
             self.sender,
             self.sequence,
             &self.payload,
@@ -185,17 +120,10 @@ impl Envelope {
     }
 }
 
-/// Check an Ed25519 signature against the enrolled identity.
-pub(crate) fn verify(identity: &Identity, bytes: &[u8], signature: &[u8]) -> Result<()> {
-    VerifyingKey::from_bytes(&identity.signing)?
-        .verify_strict(bytes, &Signature::from_slice(signature)?)?;
-    Ok(())
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 /// Frames the coordinator sends to connected signers.
 pub enum ServerMessage {
-    /// Fresh connection nonce that a signer must bind to its join signature.
+    /// Fresh connection nonce that a signer must bind to its authentication signature.
     Challenge([u8; 32]),
     /// Signal to begin the specified phase after the coordinator reaches its barrier.
     Start(Phase),
@@ -227,7 +155,9 @@ mod round_bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::VERSION;
+    use crate::{
+        Manifest, Prehash, SessionAuthentication, SessionPurpose, SigningContext, VERSION, WalletId,
+    };
 
     #[test]
     /// Reject private destinations missing either the recipient or the HPKE encapsulated key.
@@ -240,48 +170,64 @@ mod tests {
         }
     }
 
+    /// Changing the digest or participant order invalidates the challenge response.
     #[test]
-    fn signing_join_binds_digest_and_ordered_subset() -> Result<()> {
-        let keys = [1, 2, 3].map(|i| SigningKey::from_bytes(&[i; 32]));
-        let wallet = Manifest {
+    fn session_authentication_binds_digest_and_ordered_subset() -> Result<()> {
+        let keys = [1, 2, 3].map(|wallet_index| SigningKey::from_bytes(&[wallet_index; 32]));
+        let manifest = Manifest {
             version: VERSION,
-            wallet_id: [4; 32],
+            wallet_id: WalletId([4; 32]),
             threshold: 2,
             signers: keys
                 .iter()
                 .enumerate()
-                .map(|(i, key)| Identity {
+                .map(|(wallet_index, key)| Identity {
                     signing: key.verifying_key().to_bytes(),
-                    encryption: [i as u8; 32],
+                    encryption: [wallet_index as u8; 32],
                 })
                 .collect(),
         };
-        let mut context = Signing {
+        let mut signing = SigningContext {
             nonce: [5; 32],
-            participants: vec![2, 0],
+            wallet_indices: vec![2, 0],
             public_key: k256::SecretKey::from_slice(&[6; 32])?
                 .public_key()
                 .to_sec1_bytes()
                 .to_vec(),
-            digest: [7; 32],
+            digest: Prehash([7; 32]),
         };
         let challenge = [8; 32];
-        let mut join = Join::new(
-            wallet.clone(),
-            Some(context.clone()),
+        let mut authentication = SessionAuthentication::new(
+            manifest.clone(),
+            SessionPurpose::Signing(signing.clone()),
             0,
             challenge,
             &keys[2],
         )?;
+        let signers = signing.signers(&manifest)?;
         assert_eq!(
-            join.verify(challenge)?.signers,
-            [wallet.signers[2].clone(), wallet.signers[0].clone()]
+            signers,
+            [manifest.signers[2].clone(), manifest.signers[0].clone()]
         );
-        join.signing.as_mut().unwrap().digest[0] ^= 1;
-        assert!(join.verify(challenge).is_err());
+        let commitment = authentication.verify(challenge)?;
+        assert_eq!(commitment, signing.commitment(&manifest)?);
+        let envelope = Envelope::new(commitment, 0, 1, Payload::AuxiliaryComplete, &keys[2])?;
+        envelope.verify(&signers, commitment)?;
+        assert!(envelope.verify(&manifest.signers, commitment).is_err());
+        assert!(envelope.verify(&[], commitment).is_err());
+        authentication.purpose = SessionPurpose::Signing(SigningContext {
+            digest: Prehash([9; 32]),
+            ..signing.clone()
+        });
+        assert!(authentication.verify(challenge).is_err());
+        authentication.purpose = SessionPurpose::Creation;
+        assert!(authentication.verify(challenge).is_err());
+        let mut invalid_key = signing.clone();
+        invalid_key.public_key[0] = 0;
+        assert!(invalid_key.signers(&manifest).is_err());
         for invalid in [vec![0], vec![0, 0], vec![0, 3], vec![0, 1, 2]] {
-            context.participants = invalid;
-            assert!(context.roster(&wallet).is_err());
+            signing.wallet_indices = invalid;
+            assert!(signing.signers(&manifest).is_err());
         }
         Ok(())
     }

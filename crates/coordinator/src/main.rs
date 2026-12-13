@@ -3,6 +3,7 @@
 use anyhow::Result;
 use std::net::SocketAddr;
 
+/// Serve both WebSocket routes on the supplied address, defaulting to loopback.
 #[tokio::main]
 async fn main() -> Result<()> {
     let address: SocketAddr = std::env::args()

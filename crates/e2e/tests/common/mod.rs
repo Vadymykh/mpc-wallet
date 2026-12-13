@@ -1,88 +1,128 @@
 //! Local coordinator and independent signer clients.
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use protocol::{
     Manifest,
-    workflow::{Event, Status},
+    workflow::{Event, WalletState, WalletStatus},
 };
-use signer::{Client, LocalIdentity, Wallet};
+use signer::{Client, LocalIdentity, PublicWallet};
 use std::path::{Path, PathBuf};
 use tokio::net::TcpListener;
-
-/// Public test passphrases in client order.
-pub const PASSWORDS: [&[u8]; 3] = [
-    b"alice test passphrase",
-    b"bob test passphrase",
-    b"carol test passphrase",
-];
 
 /// Start a fresh coordinator for this test.
 pub async fn coordinator_url() -> Result<String> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let url = format!("ws://{}/v1/wallets/ws", listener.local_addr()?);
+    let url = format!("ws://{}{}", listener.local_addr()?, protocol::WALLET_ROUTE);
     tokio::spawn(async move { axum::serve(listener, coordinator::app()).await });
     Ok(url)
 }
 
-/// Test identity directories and unlocked credentials.
+/// Independent participants in a two-of-three test wallet.
 pub struct Clients {
-    /// Independent local storage roots.
-    pub directories: [PathBuf; 3],
-    /// Identities in directory order, independent of canonical roster order.
-    pub identities: Vec<LocalIdentity>,
+    /// Proposes the transaction.
+    pub alice: TestSigner,
+    /// Stays offline during signing.
+    pub bob: TestSigner,
+    /// Approves Alice's transaction.
+    pub carol: TestSigner,
+}
+
+/// An unlocked test identity and its private storage.
+pub struct TestSigner {
+    /// Local encrypted files for this signer only.
+    pub directory: PathBuf,
+    /// Credentials used to authenticate the client.
+    pub identity: LocalIdentity,
+    /// Public test fixture used to unlock local files.
+    pub password: &'static [u8],
 }
 
 impl Clients {
-    /// Initialize fresh identities and unlock them for the test.
+    /// Give each participant a separate directory and test passphrase.
     pub fn new(root: &Path) -> Result<Self> {
-        let directories = std::array::from_fn(|i| root.join(i.to_string()));
-        let identities = directories
-            .iter()
-            .zip(PASSWORDS)
-            .map(|(dir, password)| {
-                LocalIdentity::initialize(dir, password)?;
-                LocalIdentity::load(dir, password)
-            })
-            .collect::<Result<_>>()?;
         Ok(Self {
-            directories,
-            identities,
+            alice: TestSigner::new(root.join("alice"), b"alice test passphrase")?,
+            bob: TestSigner::new(root.join("bob"), b"bob test passphrase")?,
+            carol: TestSigner::new(root.join("carol"), b"carol test passphrase")?,
         })
     }
 
-    /// Explicitly join, wait for every participant and run distributed creation.
-    pub async fn create(&self, url: &str) -> Result<(Manifest, [Wallet; 3])> {
+    /// Run all three participants concurrently and retain their individual results.
+    pub async fn create_wallet(&self, url: &str) -> Result<(Manifest, [PublicWallet; 3])> {
         let nonce = rand::random();
-        let manifest = Manifest::derive(
-            self.identities.iter().map(LocalIdentity::public).collect(),
-            2,
-            nonce,
+        let manifest = self.manifest(nonce)?;
+        let (alice, bob, carol) = tokio::try_join!(
+            self.alice.create_wallet(url, &manifest, nonce),
+            self.bob.create_wallet(url, &manifest, nonce),
+            self.carol.create_wallet(url, &manifest, nonce)
         )?;
-        let create = |i: usize| {
-            let wallet = manifest.clone();
-            async move {
-                let mut client = Client::connect(url, &self.identities[i]).await?;
-                assert!(matches!(client.next().await?, Event::Synced));
-                client.join(wallet, nonce).await?;
-                let mut result = None;
-                loop {
-                    match client.next().await? {
-                        Event::Create(wallet, joins) => {
-                            result = Some(
-                                client
-                                    .create(wallet, &joins, &self.directories[i], PASSWORDS[i])
-                                    .await?,
-                            )
-                        }
-                        Event::Group(group) if group.status == Status::Created => {
-                            return Ok::<_, anyhow::Error>(result.unwrap());
-                        }
-                        Event::Error(e) => bail!(e),
-                        _ => {}
-                    }
-                }
-            }
-        };
-        let (alice, bob, carol) = tokio::try_join!(create(0), create(1), create(2))?;
         Ok((manifest, [alice, bob, carol]))
+    }
+
+    /// Derive the same canonical manifest for all three clients.
+    pub fn manifest(&self, nonce: [u8; 32]) -> Result<Manifest> {
+        let signers = [&self.alice, &self.bob, &self.carol]
+            .into_iter()
+            .map(|signer| signer.identity.public())
+            .collect();
+        Manifest::derive(signers, 2, nonce)
+    }
+}
+
+impl TestSigner {
+    /// Initialize a new identity and reload it from encrypted storage.
+    fn new(directory: PathBuf, password: &'static [u8]) -> Result<Self> {
+        LocalIdentity::initialize(&directory, password)?;
+        let identity = LocalIdentity::load(&directory, password)?;
+        Ok(Self {
+            directory,
+            identity,
+            password,
+        })
+    }
+
+    /// Join explicitly and wait for both local creation and coordinator confirmation.
+    async fn create_wallet(
+        &self,
+        url: &str,
+        manifest: &Manifest,
+        nonce: [u8; 32],
+    ) -> Result<PublicWallet> {
+        let mut client = Client::connect(url, &self.identity).await?;
+        assert!(matches!(client.next().await?, Event::Synced));
+        client.join_wallet(manifest.clone(), nonce).await?;
+        let mut result = None;
+        loop {
+            match client.next().await? {
+                Event::Create(manifest, creation_consents) => {
+                    result = Some(
+                        client
+                            .create_wallet(
+                                manifest.clone(),
+                                &creation_consents,
+                                &self.directory,
+                                self.password,
+                            )
+                            .await?,
+                    );
+                    // A fresh local authorization still cannot reuse the reserved wallet ID.
+                    client.join_wallet(manifest.clone(), nonce).await?;
+                    let error = client
+                        .create_wallet(manifest, &creation_consents, &self.directory, self.password)
+                        .await
+                        .unwrap_err();
+                    assert!(error.to_string().contains("reserving wallet attempt"));
+                }
+                Event::WalletUpdated(WalletState {
+                    status: WalletStatus::Created { public_key },
+                    ..
+                }) => {
+                    let wallet = result.context("coordinator confirmed before local creation")?;
+                    assert_eq!(public_key, wallet.public_key);
+                    return Ok(wallet);
+                }
+                Event::Error(error) => bail!(error),
+                _ => {}
+            }
+        }
     }
 }

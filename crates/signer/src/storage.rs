@@ -40,7 +40,7 @@ pub(super) fn save<T: Serialize>(
     OsRng.try_fill_bytes(&mut salt)?;
     OsRng.try_fill_bytes(&mut nonce)?;
     let plaintext = Zeroizing::new(serde_json::to_vec(value)?);
-    let ciphertext = cipher(password, &salt)?
+    let ciphertext = derive_cipher(password, &salt)?
         .encrypt(
             XNonce::from_slice(&nonce),
             Payload {
@@ -78,7 +78,7 @@ pub(super) fn load<T: DeserializeOwned>(path: &Path, password: &[u8], purpose: &
     let nonce = &contents[MAGIC.len() + SALT_SIZE..header_size];
     // Clear the decrypted JSON buffer on drop, including when deserialization fails.
     let plaintext = Zeroizing::new(
-        cipher(password, salt)?
+        derive_cipher(password, salt)?
             .decrypt(
                 XNonce::from_slice(nonce),
                 Payload {
@@ -92,11 +92,11 @@ pub(super) fn load<T: DeserializeOwned>(path: &Path, password: &[u8], purpose: &
 }
 
 /// Derives a 32-byte encryption key with Argon2 and clears the temporary key buffer on drop.
-fn cipher(password: &[u8], salt: &[u8]) -> Result<XChaCha20Poly1305> {
+fn derive_cipher(password: &[u8], salt: &[u8]) -> Result<XChaCha20Poly1305> {
     ensure!(!password.is_empty(), "passphrase must not be empty");
-    let mut key = Zeroizing::new([0; 32]);
+    let mut derived_key = Zeroizing::new([0; 32]);
     Argon2::default()
-        .hash_password_into(password, salt, key.as_mut())
+        .hash_password_into(password, salt, derived_key.as_mut())
         .map_err(|error| anyhow!("local key derivation failed: {error}"))?;
-    Ok(XChaCha20Poly1305::new((&*key).into()))
+    Ok(XChaCha20Poly1305::new((&*derived_key).into()))
 }

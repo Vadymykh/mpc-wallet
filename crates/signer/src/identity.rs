@@ -12,7 +12,7 @@ use std::{fs, path::Path};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// HPKE key encapsulation mechanism used for private signer messages.
-pub(crate) type Encryption = X25519HkdfSha256;
+pub(crate) type HpkeKem = X25519HkdfSha256;
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 /// Serializable private enrollment keys held in encrypted local storage.
@@ -28,7 +28,7 @@ pub struct LocalIdentity {
     /// Private key used to sign joins and relay envelopes.
     pub(crate) signing: SigningKey,
     /// Private HPKE recipient key used to open messages addressed to this signer.
-    pub(crate) encryption: <Encryption as Kem>::PrivateKey,
+    pub(crate) encryption: <HpkeKem as Kem>::PrivateKey,
 }
 
 impl LocalIdentity {
@@ -38,7 +38,7 @@ impl LocalIdentity {
     pub fn initialize(directory: &Path, password: &[u8]) -> Result<Identity> {
         fs::create_dir_all(directory)?;
         let signing = SigningKey::generate(&mut OsRng);
-        let (encryption, _) = Encryption::gen_keypair(&mut OsRng);
+        let (encryption, _) = HpkeKem::gen_keypair(&mut OsRng);
         let secrets = IdentitySecrets {
             signing: signing.to_bytes(),
             encryption: encryption.to_bytes().into(),
@@ -66,15 +66,15 @@ impl LocalIdentity {
         )?;
         Ok(Self {
             signing: SigningKey::from_bytes(&secrets.signing),
-            encryption: <Encryption as Kem>::PrivateKey::from_bytes(&secrets.encryption)?,
+            encryption: <HpkeKem as Kem>::PrivateKey::from_bytes(&secrets.encryption)?,
         })
     }
 
-    /// Derives the Ed25519 verification key and X25519 recipient key for the signer roster.
+    /// Derives the Ed25519 verification key and X25519 recipient key for wallet enrollment.
     pub fn public(&self) -> Identity {
         Identity {
             signing: self.signing.verifying_key().to_bytes(),
-            encryption: Encryption::sk_to_pk(&self.encryption).to_bytes().into(),
+            encryption: HpkeKem::sk_to_pk(&self.encryption).to_bytes().into(),
         }
     }
 }
