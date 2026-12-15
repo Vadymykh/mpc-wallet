@@ -7,7 +7,7 @@ use protocol::{
     Envelope, Identity, MPC_TIMEOUT, ServerMessage, SessionPurpose, WalletId,
     workflow::{Command, ConsentScope, Event},
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, io::Write, sync::Arc};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 /// Share coordinator state across wallet connections, MPC connections and attempt monitors.
@@ -183,7 +183,14 @@ impl RegistryState {
                     .wallets
                     .entry(wallet_id)
                     .or_insert_with(|| Wallet::new(manifest, nonce));
-                (wallet_id, wallet.join(consent))
+                let event = wallet.join(consent);
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "wallet_join wallet={} signer={} consent=accepted",
+                    hex::encode(wallet_id.0),
+                    hex::encode(identity.signing)
+                );
+                (wallet_id, event)
             }
             Command::ApproveTransaction {
                 wallet_id,
@@ -191,7 +198,15 @@ impl RegistryState {
                 consent,
             } => {
                 let wallet = self.wallets.get_mut(&wallet_id).context("unknown wallet")?;
+                let request_id = request.id;
                 let event = wallet.approve_transaction(identity, request, consent)?;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "transaction_approval wallet={} request={} signer={} consent=accepted",
+                    hex::encode(wallet_id.0),
+                    hex::encode(request_id.0),
+                    hex::encode(identity.signing)
+                );
                 (wallet_id, event)
             }
         };

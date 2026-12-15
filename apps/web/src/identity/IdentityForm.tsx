@@ -1,14 +1,14 @@
 import { useState, type FormEvent } from 'react'
 import type { IdentityView, Navigation } from '../App'
-import { createIdentity, unlockIdentity } from '../scripts/storage'
+import { createIdentity, importIdentity, unlockIdentity } from '../scripts/storage'
 
 type FormProps = Navigation & { view: Exclude<IdentityView, { page: 'choose' }>; title: string }
 
-/** Collect demo credentials for generation, sample import or unlock. */
+/** Collect credentials for generation, backup import or unlock. */
 export function IdentityForm({ view, aliases, title, navigate }: FormProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const available = ['Atlas', 'Juniper', 'Orion'].filter((alias) => !aliases.includes(alias))
+  const generating = view.page === 'generate'
   const unlocking = view.page === 'unlock'
 
   /** Navigate only after a successful save or password check. */
@@ -16,19 +16,29 @@ export function IdentityForm({ view, aliases, title, navigate }: FormProps) {
     event.preventDefault()
     const data = new FormData(event.currentTarget)
     const alias = unlocking ? view.alias : String(data.get('alias') ?? '').trim()
-    if (!alias) return setError('Enter an alias.')
-    if (!unlocking && aliases.includes(alias)) return setError('This alias is already in use.')
+    if (generating && !alias) return setError('Enter an alias.')
+    if (generating && aliases.includes(alias)) return setError('This alias is already in use.')
     if (!crypto.subtle) return setError('Use HTTPS or localhost for encrypted storage.')
     setBusy(true)
     setError('')
     try {
-      const submit = unlocking ? unlockIdentity : createIdentity
-      const { publicKeys } = await submit(alias, String(data.get('password') ?? ''))
-      navigate({ page: 'wallets', alias, publicKeys })
+      const password = String(data.get('password') ?? '')
+      const identity = unlocking
+        ? await unlockIdentity(alias, password)
+        : generating
+          ? await createIdentity(alias, password)
+          : await importIdentity(data.get('backup') as File, password)
+      navigate({ page: 'wallets', identity })
     } catch (error) {
       setBusy(false)
+      if (error instanceof DOMException && error.name === 'ConstraintError')
+        return setError('This alias already exists. Nothing was overwritten.')
+      if (error instanceof DOMException && error.name === 'QuotaExceededError')
+        return setError('Browser storage is full.')
       if (error instanceof DOMException && error.name === 'NotSupportedError')
         return setError('This browser needs Web Crypto support for Ed25519 and X25519.')
+      if (view.page === 'import')
+        return setError('Check the backup file and its original password.')
       setError(
         unlocking
           ? 'Incorrect password or damaged identity.'
@@ -47,13 +57,8 @@ export function IdentityForm({ view, aliases, title, navigate }: FormProps) {
         )}
         {view.page === 'import' && (
           <label>
-            Sample identity
-            <select name="alias" className="mt-2 w-full bg-canvas">
-              {available.map((alias) => (
-                <option key={alias}>{alias}</option>
-              ))}
-              {!available.length && <option disabled>All samples in use</option>}
-            </select>
+            Encrypted backup
+            <input name="backup" type="file" accept=".mpc,application/octet-stream" required />
           </label>
         )}
         <label>
@@ -62,9 +67,9 @@ export function IdentityForm({ view, aliases, title, navigate }: FormProps) {
             name="password"
             type="password"
             required
-            minLength={unlocking ? 1 : 12}
-            autoComplete={unlocking ? 'current-password' : 'new-password'}
-            placeholder={unlocking ? 'Enter password' : 'At least 12 characters'}
+            minLength={generating ? 12 : 1}
+            autoComplete={generating ? 'new-password' : 'current-password'}
+            placeholder={generating ? 'At least 12 characters' : 'Enter password'}
           />
         </label>
         {error && (
@@ -72,12 +77,7 @@ export function IdentityForm({ view, aliases, title, navigate }: FormProps) {
             {error}
           </p>
         )}
-        <button
-          className="primary disabled:opacity-40"
-          disabled={view.page === 'import' && !available.length}
-        >
-          {busy ? 'Please wait…' : title}
-        </button>
+        <button className="primary disabled:opacity-40">{busy ? 'Please wait…' : title}</button>
         <button type="button" onClick={() => navigate({ page: 'choose' })}>
           Back
         </button>

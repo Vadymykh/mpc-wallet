@@ -1,0 +1,129 @@
+import { transfer } from './transactionFixture.ts'
+import type { Transaction } from '../src/wallet/transactions.ts'
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { Coordinator } from '../src/wallet/coordinator.ts'
+import { authenticateCreation, type Creation } from '../src/mpc/creation.ts'
+import { CreationEnvelopes } from '../src/mpc/envelope.ts'
+import { encode, configure, type Wallet } from '../src/wallet/protocol.ts'
+import { generateKeys, restoreKeys } from '../src/scripts/keys.ts'
+
+test(
+  'browser members join, exchange MPC messages and receive a submitted transfer',
+  { timeout: 15000 },
+  async (t) => {
+    const server = spawn('../../target/debug/coordinator', ['127.0.0.1:0'], {
+      stdio: ['ignore', 'pipe', 'inherit'],
+    })
+    t.after(() => server.kill())
+    const [line] = await Promise.race([
+      once(server.stdout, 'data'),
+      once(server, 'exit').then(() => {
+        throw new Error('Coordinator exited')
+      }),
+    ])
+    const url = 'ws://' + line.toString().trim().split(' ').at(-1) + '/v1/wallets/ws'
+    /** Connect a fresh browser identity and collect live membership updates. */
+    async function connect() {
+      const { publicKeys, signing, encryption } = await restoreKeys(await generateKeys())
+      assert.ok(publicKeys && signing && encryption)
+      const updates: Wallet[] = []
+      const ready = Promise.withResolvers<void>()
+      const creation = Promise.withResolvers<Creation>()
+      const created = Promise.withResolvers<void>()
+      const received = Promise.withResolvers<{ id: string; items: Transaction[] }>()
+      const client = new Coordinator(
+        url,
+        publicKeys,
+        signing,
+        (w) => {
+          updates.push(w)
+          if (w.status === 'Created') created.resolve()
+        },
+        ready.resolve,
+        ready.reject,
+        creation.resolve,
+        (id, items) => received.resolve({ id, items }),
+      )
+      t.after(() => client.close())
+      await ready.promise
+      return {
+        created: created.promise,
+        received: received.promise,
+        client,
+        publicKeys,
+        updates,
+        signing,
+        encryption,
+        creation: creation.promise,
+      }
+    }
+    const alice = await connect()
+    const bob = await connect()
+    const outsider = await connect()
+    const config = configure([alice.publicKeys, bob.publicKeys], 2)
+    const first = await alice.client.join(config)
+    assert.equal(first.joined.length, 1)
+    await assert.rejects(outsider.client.inspect(first.id), /unknown wallet/)
+    assert.deepEqual(await bob.client.inspect(first.id), first)
+    assert.equal(bob.updates.length, 0)
+    const joined = await bob.client.join(first)
+    assert.equal(joined.joined.length, 2)
+    assert.equal(joined.status, 'Pending')
+    const creating = { ...joined, status: 'Creating' }
+    assert.deepEqual(await alice.client.inspect(first.id), creating)
+    assert.deepEqual(alice.updates.at(-1), creating)
+
+    /** Exercise real session authentication and routing without running CGGMP24. */
+    async function attach(signer: typeof alice) {
+      const session = await signer.creation
+      const socket = new WebSocket(url + '/mpc')
+      socket.binaryType = 'arraybuffer'
+      t.after(() => socket.close())
+      async function next() {
+        const [frame] = await once(socket, 'message')
+        return JSON.parse(new TextDecoder().decode(frame.data))
+      }
+      const { Challenge } = await next()
+      const start = next()
+      socket.send(encode(await authenticateCreation(session, signer.signing, Challenge)))
+      assert.deepEqual(await start, { Start: 'Auxiliary' })
+      return { socket, next, index: session.index, relay: new CreationEnvelopes(session, signer) }
+    }
+    const [a, b] = await Promise.all([attach(alice), attach(bob)])
+    const plaintext = encode({ round: 1 })
+    const incoming = b.next()
+    a.socket.send(encode(await a.relay.round('Auxiliary', b.index, plaintext)))
+    const message = await b.relay.receive('Auxiliary', (await incoming).Relay)
+    assert.equal(message.kind, 'round')
+    assert.deepEqual(message.bytes, plaintext)
+    const starts = Promise.all([a.next(), b.next()])
+    for (const peer of [a, b]) peer.socket.send(encode(await peer.relay.auxiliaryComplete()))
+    assert.deepEqual(await starts, [{ Start: 'Keygen' }, { Start: 'Keygen' }])
+    const broadcast = a.next()
+    b.socket.send(encode(await b.relay.round('Keygen', 'Broadcast', plaintext)))
+    const round = await a.relay.receive('Keygen', (await broadcast).Relay)
+    assert.equal(round.kind, 'round')
+    assert.deepEqual(round.bytes, plaintext)
+
+    // Simulate matching storage receipts with a public SEC1 test point.
+    const publicKey = Uint8Array.from(
+      Buffer.from('0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798', 'hex'),
+    )
+    for (const peer of [a, b]) peer.socket.send(encode(await peer.relay.stored(publicKey)))
+    await Promise.all([alice.created, bob.created])
+    await alice.client.submit(config, transfer())
+    const { id, items } = await bob.received
+    assert.equal(id, config.id)
+    assert.deepEqual(await alice.received, { id, items })
+    assert.equal(items.length, 1)
+    assert.equal(items[0].approvals, 1)
+    assert.equal(items[0].status, 'Pending')
+    assert.equal(
+      items[0].digest,
+      '9a0ffccba4fa845d874f5f62a66c8bb02b67e6b64e55ca416a9f44bdbd5609c0',
+    )
+  },
+)

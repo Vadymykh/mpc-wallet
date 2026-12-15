@@ -1,7 +1,9 @@
+import { IdentityActions } from './identity/IdentityActions'
+import type { Identity } from './scripts/storage'
 import type { Navigation } from './App'
 
 /** Switch or lock the current identity. */
-export function Header({ aliases, active, navigate }: Navigation & { active?: string }) {
+export function Header({ aliases, active, navigate }: Navigation & { active?: Identity }) {
   return (
     <header className="border-b border-line">
       <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-3 px-5 py-5">
@@ -15,17 +17,18 @@ export function Header({ aliases, active, navigate }: Navigation & { active?: st
           Demo
         </span>
         {active && (
-          <div className="flex max-w-full gap-2">
+          <div className="flex max-w-full flex-wrap gap-2">
             <select
               aria-label="Select identity"
               className="min-w-0 max-w-44"
-              value={active}
+              value={active.alias}
               onChange={(event) => navigate({ page: 'unlock', alias: event.target.value })}
             >
               {aliases.map((alias) => (
                 <option key={alias}>{alias}</option>
               ))}
             </select>
+            <IdentityActions identity={active} onDelete={() => navigate({ page: 'choose' })} />
             <button onClick={() => navigate({ page: 'choose' })}>Lock</button>
           </div>
         )}

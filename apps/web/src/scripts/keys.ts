@@ -1,5 +1,5 @@
-/** Hex-encoded public enrollment keys, or null for an old UUID demo. */
-export type PublicKeys = { signing: string; encryption: string } | null
+/** Hex-encoded public enrollment keys. */
+export type PublicKeys = { signing: string; encryption: string }
 
 /** Export private JWKs only for inclusion in the encrypted identity record. */
 export async function generateKeys() {
@@ -16,14 +16,6 @@ export async function restoreKeys(keys: unknown) {
   if (!keys || typeof keys !== 'object' || !('signing' in keys) || !('encryption' in keys))
     throw new Error('Missing identity keys.')
   const { signing, encryption } = keys
-  if (
-    typeof signing === 'string' &&
-    signing.startsWith('mock-') &&
-    typeof encryption === 'string' &&
-    encryption.startsWith('mock-')
-  )
-    return { publicKeys: null }
-
   const ed = await restoreKey(signing, 'Ed25519')
   const x = await restoreKey(encryption, 'X25519')
   return {

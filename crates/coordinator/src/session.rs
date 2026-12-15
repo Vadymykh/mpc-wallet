@@ -11,10 +11,13 @@ use anyhow::{Context, Result, ensure};
 use protocol::{
     Destination, Envelope, Identity, Manifest, Payload, Phase, ServerMessage, SessionPurpose,
 };
+use std::io::Write;
 use tokio::sync::{mpsc, oneshot};
 
 /// Coordinator state for one wallet session. Vectors use session indices.
 pub(super) struct Session {
+    /// Public identifiers shared by the attempt's lifecycle logs.
+    log_context: String,
     /// Public identities in session order.
     signers: Vec<Identity>,
     /// Session commitment used to verify that incoming envelopes belong to this attempt.
@@ -79,7 +82,21 @@ impl Session {
         let signers = purpose.signers(wallet)?;
         let commitment = purpose.commitment(wallet)?;
         let participant_count = signers.len();
+        let operation = match purpose {
+            SessionPurpose::Creation => "creation",
+            SessionPurpose::Signing(_) => "signing",
+        };
+        let log_context = format!(
+            "wallet={} session={} operation={operation}",
+            hex::encode(wallet.wallet_id.0),
+            hex::encode(commitment)
+        );
+        let _ = writeln!(
+            std::io::stderr(),
+            "mpc_phase {log_context} phase=Joining status=started"
+        );
         Ok(Self {
+            log_context,
             signers,
             commitment,
             purpose,
@@ -105,11 +122,22 @@ impl Session {
         ensure!(participant.sender.is_none(), "signer is already connected");
         let (sender, receiver) = mpsc::channel(64);
         participant.sender = Some(sender);
+        let _ = writeln!(
+            std::io::stderr(),
+            "mpc_join {} signer={} index={session_index}",
+            self.log_context,
+            hex::encode(self.signers[usize::from(session_index)].signing)
+        );
         if self.participants.iter().all(|peer| peer.sender.is_some()) {
             let phase = match self.purpose {
                 SessionPurpose::Creation => Phase::Auxiliary,
                 SessionPurpose::Signing(_) => Phase::Signing,
             };
+            let _ = writeln!(
+                std::io::stderr(),
+                "mpc_phase {} phase=Joining status=finished",
+                self.log_context
+            );
             if let Err(error) = self.start_phase(phase) {
                 self.abort();
                 return Err(error);
@@ -152,12 +180,16 @@ impl Session {
     /// Marks an unfinished session as aborted and tries to notify each connected signer
     /// before closing its outbound queue.
     pub(super) fn abort(&mut self) {
-        if matches!(
-            self.status,
-            SessionStatus::Completed | SessionStatus::Aborted
-        ) {
-            return;
-        }
+        let phase = match self.status {
+            SessionStatus::Joining => "Joining".to_owned(),
+            SessionStatus::Running(phase) => format!("{phase:?}"),
+            SessionStatus::Completed | SessionStatus::Aborted => return,
+        };
+        let _ = writeln!(
+            std::io::stderr(),
+            "mpc_phase {} phase={phase} status=aborted",
+            self.log_context
+        );
         self.status = SessionStatus::Aborted;
         self.result_sender.take();
         for sender in self
@@ -203,6 +235,11 @@ impl Session {
             .iter()
             .all(|participant| participant.progress == ParticipantProgress::AuxiliaryComplete)
         {
+            let _ = writeln!(
+                std::io::stderr(),
+                "mpc_phase {} phase=Auxiliary status=finished",
+                self.log_context
+            );
             self.start_phase(Phase::Keygen)?;
         }
 
@@ -265,6 +302,13 @@ impl Session {
             if let Some(sender) = self.result_sender.take() {
                 let _ = sender.send(result);
             }
+            if let SessionStatus::Running(phase) = self.status {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "mpc_phase {} phase={phase:?} status=finished",
+                    self.log_context
+                );
+            }
             self.status = SessionStatus::Completed;
             self.participants.clear();
         }
@@ -274,6 +318,11 @@ impl Session {
     /// Notify every participant that the next protocol phase can begin.
     fn start_phase(&mut self, phase: Phase) -> Result<()> {
         self.status = SessionStatus::Running(phase);
+        let _ = writeln!(
+            std::io::stderr(),
+            "mpc_phase {} phase={phase:?} status=started",
+            self.log_context
+        );
         for recipient in 0..self.participants.len() {
             self.deliver(recipient, ServerMessage::Start(phase))?;
         }
