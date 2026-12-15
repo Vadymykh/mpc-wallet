@@ -8,7 +8,7 @@ export function IdentityScreen({ aliases, view, navigate }: Navigation & { view:
       ? ['Choose an identity', 'Select an alias to unlock it.']
       : ['Get started', 'Generate an identity or import a sample to explore your wallet.'],
     generate: ['Generate new identity', 'Choose a name for your demo identity.'],
-    import: ['Import identity', 'Use a sample identity to preview importing.'],
+    import: ['Import identity', 'Simulated import creates fresh keys for a sample alias.'],
     unlock: ['Unlock identity', view.page === 'unlock' && view.alias],
   } as const
   const [title, hint] = copy[view.page]
@@ -42,7 +42,7 @@ export function IdentityScreen({ aliases, view, navigate }: Navigation & { view:
         )}
       </section>
       <p className="mt-5 text-center text-xs leading-5 text-muted">
-        Demo only. Never enter a real password.
+        Demo only. Use a unique password. No key recovery.
         <br />
         Aliases are visible. Encrypted demo data stays in this browser.
       </p>

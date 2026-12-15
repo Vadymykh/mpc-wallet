@@ -23,10 +23,12 @@ export function IdentityForm({ view, aliases, title, navigate }: FormProps) {
     setError('')
     try {
       const submit = unlocking ? unlockIdentity : createIdentity
-      await submit(alias, String(data.get('password') ?? ''))
-      navigate({ page: 'wallets', alias })
-    } catch {
+      const { publicKeys } = await submit(alias, String(data.get('password') ?? ''))
+      navigate({ page: 'wallets', alias, publicKeys })
+    } catch (error) {
       setBusy(false)
+      if (error instanceof DOMException && error.name === 'NotSupportedError')
+        return setError('This browser needs Web Crypto support for Ed25519 and X25519.')
       setError(
         unlocking
           ? 'Incorrect password or damaged identity.'
@@ -55,13 +57,14 @@ export function IdentityForm({ view, aliases, title, navigate }: FormProps) {
           </label>
         )}
         <label>
-          Demo password
+          Identity password
           <input
             name="password"
             type="password"
             required
-            autoComplete="new-password"
-            placeholder="Enter demo password"
+            minLength={unlocking ? 1 : 12}
+            autoComplete={unlocking ? 'current-password' : 'new-password'}
+            placeholder={unlocking ? 'Enter password' : 'At least 12 characters'}
           />
         </label>
         {error && (

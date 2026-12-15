@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Header } from './Header'
 import { WalletDashboard } from './WalletDashboard'
 import { IdentityScreen } from './identity/IdentityScreen'
+import type { PublicKeys } from './scripts/keys'
 import { listAliases } from './scripts/storage'
 
 /** Only unlock and dashboard views require a selected alias. */
@@ -9,7 +10,7 @@ export type IdentityView =
   | { page: 'choose' }
   | { page: 'generate' | 'import' }
   | { page: 'unlock'; alias: string }
-type View = IdentityView | { page: 'wallets'; alias: string }
+type View = IdentityView | { page: 'wallets'; alias: string; publicKeys: PublicKeys }
 
 /** Shared navigation and public identity list. */
 export type Navigation = { aliases: string[]; navigate: (view: View) => void }
@@ -31,7 +32,7 @@ export default function App() {
     <>
       <Header {...navigation} active={view.page === 'wallets' ? view.alias : undefined} />
       {view.page === 'wallets' ? (
-        <WalletDashboard alias={view.alias} />
+        <WalletDashboard alias={view.alias} publicKeys={view.publicKeys} />
       ) : (
         <IdentityScreen {...navigation} view={view} />
       )}

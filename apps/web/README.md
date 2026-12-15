@@ -12,8 +12,6 @@ Skip `npm ci` when dependencies are already installed and unchanged. Open the lo
 
 ## Encryption and security
 
-Use test passwords only. Keys and imports are simulated.
-
 - `localStorage` holds visible aliases and encrypted identity records. The app never saves passwords.
 - Each identity uses PBKDF2-SHA-256 (600,000 iterations, random 16-byte salt) to derive its key from its password. AES-256-GCM encrypts the record with a random 12-byte nonce and authenticates the alias.
 - Scripts running on the same origin can read stored records and capture passwords during entry. Clearing site data deletes the records. Forgotten passwords cannot be recovered.

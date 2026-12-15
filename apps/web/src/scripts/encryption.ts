@@ -17,8 +17,8 @@ export async function encryptRecord(name: string, password: string, json: string
   return btoa(String.fromCharCode(...record))
 }
 
-/** Authenticate a demo record and discard the decrypted bytes. */
-export async function verifyRecord(name: string, password: string, encoded: string) {
+/** Authenticate and decode a demo record, then clear the byte buffer. */
+export async function decryptRecord(name: string, password: string, encoded: string) {
   const record = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))
   if (record.length < 44) throw new Error('Missing or incomplete identity.')
   const key = await deriveKey(password, record.subarray(0, 16))
@@ -31,8 +31,13 @@ export async function verifyRecord(name: string, password: string, encoded: stri
     key,
     record.subarray(28),
   )
-  new Uint8Array(plaintext).fill(0)
+  try {
+    return JSON.parse(new TextDecoder().decode(plaintext)) as unknown
+  } finally {
+    new Uint8Array(plaintext).fill(0)
+  }
 }
+
 /** Derive a non-exportable encryption key for one record. */
 async function deriveKey(password: string, salt: Uint8Array<ArrayBuffer>) {
   if (!password) throw new Error('A password is required.')
