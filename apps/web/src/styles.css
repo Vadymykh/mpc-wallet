@@ -1,0 +1,41 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-canvas: #0b1016;
+  --color-panel: #131b24;
+  --color-line: #2a3744;
+  --color-muted: #a1b0c2;
+  --color-accent: #71edc2;
+}
+
+@layer base {
+  body {
+    @apply bg-canvas text-slate-100 antialiased;
+    color-scheme: dark;
+  }
+
+  button,
+  input,
+  select {
+    @apply rounded-xl border border-line bg-panel px-4 py-3 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent;
+  }
+
+  button,
+  select {
+    @apply cursor-pointer font-medium transition-colors hover:border-accent;
+  }
+
+  input {
+    @apply mt-2 w-full bg-canvas;
+  }
+
+  label {
+    @apply block text-sm font-medium;
+  }
+}
+
+@layer components {
+  .primary {
+    @apply w-full border-transparent bg-accent font-semibold text-canvas hover:bg-emerald-200;
+  }
+}
