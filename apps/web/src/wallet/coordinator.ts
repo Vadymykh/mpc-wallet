@@ -1,10 +1,17 @@
-import { signingRequest } from './eip1559.ts'
-import { updateTransactions, type Transaction } from './transactions.ts'
+import { reviewTransfer, signingRequest } from './eip1559.ts'
+import {
+  approvalTranscript,
+  readTransaction,
+  signingSession,
+  updateTransactions,
+  type SigningSession,
+  type Request,
+  type Transaction,
+} from './transactions.ts'
 import { verifyCreation, type Creation } from '../mpc/creation.ts'
 import { hexToBytes } from '@noble/hashes/utils.js'
 import {
   encode,
-  commitmentOf,
   manifestFor,
   sign,
   walletId,
@@ -22,7 +29,7 @@ type Pending = { id: string; reject: (error: Error) => void } & (
   | { kind: 'Preview' | 'WalletUpdated'; resolve: (wallet: Wallet) => void }
   | {
       kind: 'Transaction'
-      request: ReturnType<typeof signingRequest>
+      request: Request
       index: number
       signature: number[]
       resolve: () => void
@@ -53,6 +60,7 @@ export class Coordinator {
     offline: (reason: string) => void,
     onCreation?: (session: Creation) => void,
     onTransactions?: (id: string, transactions: Transaction[]) => void,
+    onSigning?: (session: SigningSession, requestId: string) => void,
   ) {
     this.keys = keys
     this.key = key
@@ -61,7 +69,14 @@ export class Coordinator {
     let state: 'challenge' | 'sync' | 'ready' = 'challenge'
     // Create carries no nonce. Retain the last validated pending snapshot to verify it.
     const pendingWallets = new Map<string, Wallet>()
-    const created = new Map<string, { memberCount: number; transactions: Transaction[] }>()
+    const created = new Map<
+      string,
+      {
+        config: Extract<Wallet, { status: 'Created' }>
+        transactions: Transaction[]
+        authorized: Set<string>
+      }
+    >()
     const fail = (reason: string) => {
       this.close()
       offline(reason)
@@ -105,31 +120,40 @@ export class Coordinator {
         const id = walletId(message.Transaction.wallet_id)
         const wallet = created.get(id)
         if (!wallet) throw new Error('Unexpected wallet transaction.')
-        wallet.transactions = updateTransactions(
-          wallet.transactions,
-          wallet.memberCount,
-          message.Transaction,
-        )
+        const tx = await readTransaction(wallet.config, message.Transaction)
+        if (socket.readyState !== WebSocket.OPEN) return
+        wallet.transactions = updateTransactions(wallet.transactions, tx)
         const pending = this.pending
         if (
           pending?.kind === 'Transaction' &&
           pending.id === id &&
-          walletId(message.Transaction.request.id) === walletId(pending.request.id)
+          tx.id === walletId(pending.request.id) &&
+          tx.ready.includes(pending.index)
         ) {
-          const { request, approvals } = message.Transaction
           if (
-            walletId(request.digest) !== walletId(pending.request.digest) ||
-            request.json !== pending.request.json ||
-            !approvals.some(
-              (approval: { wallet_index: number; signature: number[] }) =>
-                approval.wallet_index === pending.index &&
-                JSON.stringify(approval.signature) === JSON.stringify(pending.signature),
+            tx.digest !== walletId(pending.request.digest) ||
+            tx.request.json !== pending.request.json ||
+            !message.Transaction.approvals.some(
+              (a: { wallet_index: number; signature: number[] }) =>
+                a.wallet_index === pending.index &&
+                JSON.stringify(a.signature) === JSON.stringify(pending.signature),
             )
           )
             throw new Error('Transaction acknowledgement mismatch.')
+          wallet.authorized.add(tx.id)
           pending.resolve()
           this.finish()
         }
+        const local = wallet.config.members.findIndex((m) => enrollment(m) === enrollment(keys))
+        // A replayed approval is never consent to participate on this connection.
+        if (
+          tx.status === 'Signing' &&
+          wallet.authorized.delete(tx.id) &&
+          tx.context.wallet_indices.includes(local)
+        ) {
+          onSigning?.(signingSession(wallet.config, tx.context, local), tx.id)
+        } else if (!tx.ready.includes(local) || tx.status === 'Signed')
+          wallet.authorized.delete(tx.id)
         onTransactions?.(id, wallet.transactions)
         return
       }
@@ -159,8 +183,11 @@ export class Coordinator {
             pendingWallets.delete(wallet.id)
             this.authorized.delete(wallet.id)
           }
-          if (wallet.status === 'Created' && !created.has(wallet.id))
-            created.set(wallet.id, { memberCount: wallet.members.length, transactions: [] })
+          const prior = created.get(wallet.id)
+          if (prior && (wallet.status !== 'Created' || wallet.publicKey !== prior.config.publicKey))
+            throw new Error('Wallet public key changed.')
+          if (wallet.status === 'Created' && !prior)
+            created.set(wallet.id, { config: wallet, transactions: [], authorized: new Set() })
           update(wallet)
         }
         if (this.pending?.kind === kind && this.pending.id === wallet.id) {
@@ -195,15 +222,32 @@ export class Coordinator {
 
   /** Submit a new request with the member's explicit, wallet-bound approval. */
   async submit(config: Configuration, form: FormData) {
-    const request = signingRequest(form)
+    return this.authorize(config, signingRequest(form))
+  }
+
+  /** Reuse the exact peer proposal only after independently matching the digest. */
+  async approve(config: Configuration, tx: Transaction) {
+    if (tx.status !== 'Pending' || !reviewTransfer(tx.request.json, walletId(tx.request.digest)))
+      throw new Error('Cannot approve this transaction.')
+    return this.authorize(config, structuredClone(tx.request))
+  }
+
+  /** Reject any pending action on lock or disconnect. */
+  close() {
+    this.authorized.clear()
+    this.socket.onclose = null
+    this.socket.onmessage = null
+    this.socket.close()
+    this.pending?.reject(new Error('Connection closed.'))
+    this.finish()
+  }
+
+  /** Submit and approve use the same signed command and acknowledgement. */
+  private async authorize(config: Configuration, request: Request) {
     const manifest = manifestFor(config)
     const index = config.members.findIndex((member) => enrollment(member) === enrollment(this.keys))
     if (index < 0) throw new Error('Not a wallet participant.')
-    const signature = await sign(this.key, [
-      'mpc-wallet/v1/approve-transaction',
-      commitmentOf(manifest),
-      request,
-    ])
+    const signature = await sign(this.key, approvalTranscript(config, request))
     const command = {
       ApproveTransaction: {
         wallet_id: manifest.wallet_id,
@@ -222,16 +266,6 @@ export class Coordinator {
         reject,
       }),
     )
-  }
-
-  /** Reject any pending action on lock or disconnect. */
-  close() {
-    this.authorized.clear()
-    this.socket.onclose = null
-    this.socket.onmessage = null
-    this.socket.close()
-    this.pending?.reject(new Error('Connection closed.'))
-    this.finish()
   }
 
   /** Reserve the reply slot until acknowledgement, rejection or disconnect. */

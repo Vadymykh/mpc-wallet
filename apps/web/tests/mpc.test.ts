@@ -4,7 +4,7 @@ import { createPrivateKey } from 'node:crypto'
 import { restoreKeys } from '../src/scripts/keys.ts'
 import { configure, joinCommand, sign } from '../src/wallet/protocol.ts'
 import { authenticateCreation, verifyCreation } from '../src/mpc/creation.ts'
-import { CreationEnvelopes } from '../src/mpc/envelope.ts'
+import { SessionEnvelopes } from '../src/mpc/envelope.ts'
 import { open, seal } from '../src/mpc/hpke.ts'
 import fixture from './rust-creation.json' with { type: 'json' }
 
@@ -60,8 +60,8 @@ test('Rust consents authorize exactly one entry per signer regardless of order',
 })
 
 test('TypeScript matches Rust envelope signatures, decrypts Rust HPKE and spans phases', async () => {
-  const writer = new CreationEnvelopes(sender, alice)
-  const reader = new CreationEnvelopes(receiver, bob)
+  const writer = new SessionEnvelopes(sender, alice)
+  const reader = new SessionEnvelopes(receiver, bob)
   assert.deepEqual(await writer.round('Auxiliary', 'Broadcast', data), fixture.broadcast)
   const broadcast = await reader.receive('Auxiliary', fixture.broadcast)
   assert.equal(broadcast.delivery, 'broadcast')
@@ -79,7 +79,7 @@ test('TypeScript matches Rust envelope signatures, decrypts Rust HPKE and spans 
 })
 
 test('reject wrong sessions, senders, phases, recipients and forged sequences before delivery', async () => {
-  const reader = new CreationEnvelopes(receiver, bob)
+  const reader = new SessionEnvelopes(receiver, bob)
   for (const change of [
     { session_commitment: Array(32).fill(0) },
     { sender: receiver.index },
@@ -106,8 +106,8 @@ test('reject wrong sessions, senders, phases, recipients and forged sequences be
 })
 
 test('concurrent sends and receives preserve order and reject concurrent replay', async () => {
-  const writer = new CreationEnvelopes(sender, alice)
-  const reader = new CreationEnvelopes(receiver, bob)
+  const writer = new SessionEnvelopes(sender, alice)
+  const reader = new SessionEnvelopes(receiver, bob)
   await assert.rejects(writer.round('Auxiliary', sender.index, data))
   const large = crypto.getRandomValues(new Uint8Array(65536))
   const [first, second] = await Promise.all([
@@ -157,19 +157,19 @@ test('a correctly signed but corrupted private ciphertext cannot reach the engin
     2,
     envelope.payload,
   ])
-  const reader = new CreationEnvelopes(receiver, bob)
+  const reader = new SessionEnvelopes(receiver, bob)
   await assert.rejects(reader.receive('Auxiliary', envelope), (e) => e.name === 'OpenError')
 })
 
 test('unsafe routing and invalid base64 never become plaintext messages', async () => {
-  const writer = new CreationEnvelopes(sender, alice)
+  const writer = new SessionEnvelopes(sender, alice)
   await assert.rejects(writer.round('Auxiliary', 99, data))
   await assert.rejects(writer.stored(new Uint8Array(33)))
   await assert.rejects(
     writer.round('Auxiliary', 'Broadcast', new Uint8Array(1600000)),
     /frame limit/,
   )
-  const reader = new CreationEnvelopes(receiver, bob)
+  const reader = new SessionEnvelopes(receiver, bob)
   const entry = structuredClone(fixture.broadcast)
   entry.payload = { Round: { phase: 'Auxiliary', destination: 'Broadcast', bytes: 'YQ' } }
   entry.signature = await sign(alice.signing, [

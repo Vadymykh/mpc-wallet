@@ -1,3 +1,4 @@
+import { SigningAttempts } from './mpc/signing'
 import { Transactions } from './wallet/Transactions'
 import type { Transaction } from './wallet/transactions'
 import { useEffect, useState, useRef } from 'react'
@@ -8,7 +9,11 @@ import { WalletDialog } from './wallet/WalletDialog'
 import { Attempt, type Stage } from './mpc/attempt'
 import { CreationProgress } from './wallet/CreationProgress'
 
-const url = import.meta.env.VITE_COORDINATOR_URL || 'ws://127.0.0.1:8080/v1/wallets/ws'
+const url =
+  import.meta.env.VITE_COORDINATOR_URL ||
+  (import.meta.env.DEV
+    ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/v1/wallets/ws`
+    : 'ws://127.0.0.1:8080/v1/wallets/ws')
 
 /** Offer a selectable fallback when clipboard access is unavailable. */
 function Copy({ value, label }: { value: string; label: string }) {
@@ -75,37 +80,49 @@ export function WalletDashboard({ identity }: { identity: Identity }) {
     }
   }, [identity])
   useEffect(() => {
+    const signingAttempts = new SigningAttempts()
     setClient(undefined)
     setMode(null)
     setError('')
     setWallets([])
     setTransactions({})
     stop()
-    try {
-      const session = new Coordinator(
-        url,
-        keys,
-        signing,
-        (wallet) => {
-          active.current?.update(wallet)
-          setWallets((current) => [wallet, ...current.filter((w) => w.id !== wallet.id)])
-        },
-        () => setClient(session),
-        (reason) => {
-          stop()
-          setError(reason)
-          setClient(undefined)
-          setMode(null)
-        },
-        (session) => active.current?.start(session),
-        (id, items) => setTransactions((current) => ({ ...current, [id]: items })),
-      )
-      return () => {
-        active.current?.close()
-        session.close()
+    // Skip the temporary mount that Strict Mode cleans up synchronously.
+    let disposed = false
+    let connection: Coordinator | undefined
+    queueMicrotask(() => {
+      if (disposed) return
+      try {
+        const session = new Coordinator(
+          url,
+          keys,
+          signing,
+          (wallet) => {
+            active.current?.update(wallet)
+            setWallets((current) => [wallet, ...current.filter((w) => w.id !== wallet.id)])
+          },
+          () => setClient(session),
+          (reason) => {
+            signingAttempts.close()
+            stop()
+            setError(reason)
+            setClient(undefined)
+            setMode(null)
+          },
+          (session) => active.current?.start(session),
+          (id, items) => setTransactions((current) => ({ ...current, [id]: items })),
+          (session, id) => signingAttempts.start(session, id, identity, url, setWarning),
+        )
+        connection = session
+      } catch {
+        setError('Check the coordinator WebSocket URL.')
       }
-    } catch {
-      setError('Check the coordinator WebSocket URL.')
+    })
+    return () => {
+      disposed = true
+      active.current?.close()
+      signingAttempts.close()
+      connection?.close()
     }
   }, [keys, signing, attempt, Coordinator])
   /** One dedicated worker per explicit review, cancelled on lock or disconnect. */
@@ -140,11 +157,22 @@ export function WalletDashboard({ identity }: { identity: Identity }) {
   function history(id: string) {
     const synced = client && wallets.find((w) => w.id === id && w.status === 'Created')
     const local = saved.find((w) => w.config.id === id && w.confirmed)
-    const submit =
-      client && local && synced?.status === 'Created' && synced.publicKey === local.publicKey
-        ? (form: FormData) => client.submit(local.config, form)
-        : undefined
-    return <Transactions submit={submit} items={synced ? (transactions[id] ?? []) : undefined} />
+    if (local && synced?.status === 'Created' && synced.publicKey !== local.publicKey)
+      return (
+        <p role="alert" className="mt-4 text-red-300">
+          Transactions unavailable. The coordinator key differs from the saved wallet key.
+        </p>
+      )
+    const enabled = client && local && synced
+    return (
+      <Transactions
+        wallet={synced || local?.config}
+        signer={keys.signing}
+        submit={enabled ? (form) => client.submit(local.config, form) : undefined}
+        approve={enabled ? (tx) => client.approve(local.config, tx) : undefined}
+        items={synced ? (transactions[id] ?? []) : undefined}
+      />
+    )
   }
   return (
     <main className="mx-auto max-w-6xl px-5 py-10">

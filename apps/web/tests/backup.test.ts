@@ -13,6 +13,7 @@ import {
   listWallets,
   saveWalletName,
   reserveCreation,
+  reserveSigning,
   saveWallet,
   confirmWallet,
   loadShare,
@@ -40,6 +41,9 @@ test('a single encrypted backup restores labels, a large binary share and failed
   await assert.rejects(confirmWallet(alice, id, '03' + '34'.repeat(32)))
   await confirmWallet(alice, id, wallet.publicKey)
   await assert.rejects(loadShare(bob, id))
+  const nonce = 'cd'.repeat(32)
+  await reserveSigning(alice, id, nonce)
+  await assert.rejects(reserveSigning(alice, id, nonce))
   const file = await exportIdentity(alice)
   const data = Buffer.from(await file.arrayBuffer())
   for (const secret of ['Alice', id, token, 'Private Treasury', share.subarray(0, 100)])
@@ -61,6 +65,7 @@ test('a single encrypted backup restores labels, a large binary share and failed
   assert.deepEqual(await listWallets(bob), { names: { [id]: 'Other label' }, wallets: [] })
   await assert.rejects(reserveCreation(restored, id))
   await assert.rejects(reserveCreation(restored, failed))
+  await assert.rejects(reserveSigning(restored, id, nonce))
   await assert.rejects(deleteIdentity(alice))
   await assert.rejects(saveWalletName(alice, id, 'Stale tab'))
   await deleteIdentity(restored)

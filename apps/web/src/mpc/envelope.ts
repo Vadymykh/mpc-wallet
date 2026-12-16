@@ -2,18 +2,19 @@ import { bytes, encode, sign, verify } from '../wallet/protocol.ts'
 import type { Creation } from './creation.ts'
 import { open, seal } from './hpke.ts'
 
-/** Only these phases accept round messages during wallet creation. */
-type Phase = 'Auxiliary' | 'Keygen'
+/** Only these phases accept round messages during MPC. */
+type Phase = 'Auxiliary' | 'Keygen' | 'Signing'
 /** Rust serializes private routing metadata alongside the encrypted round. */
 type Destination = 'Broadcast' | { Private: { recipient: number; encapsulated_key: number[] } }
-/** Signed wire payloads for the creation protocol. */
+/** Signed wire payloads for the MPC protocol. */
 type Payload =
   | 'AuxiliaryComplete'
+  | { Signed: { signature: number[] } }
   | { Stored: { public_key: number[] } }
   | { Round: { phase: Phase; destination: Destination; bytes: string } }
 
 /** Authenticate and encrypt one session's traffic, with counters spanning both phases. */
-export class CreationEnvelopes {
+export class SessionEnvelopes {
   /** Locally authorized signer order and session binding. */
   private readonly session: Creation
   /** Non-exportable Ed25519 and X25519 handles. */
@@ -27,7 +28,7 @@ export class CreationEnvelopes {
   /** Private encryption must not let subsequent broadcasts overtake it. */
   private outgoing = Promise.resolve()
 
-  /** Start fresh counters for a new creation attempt. */
+  /** Start fresh counters for a new attempt. */
   constructor(session: Creation, keys: { signing: CryptoKey; encryption: CryptoKey }) {
     this.session = structuredClone(session)
     this.keys = keys
@@ -62,6 +63,12 @@ export class CreationEnvelopes {
   stored(publicKey: Uint8Array) {
     const public_key = Array.from(publicKey)
     return this.send(() => ({ Stored: { public_key: compressedKey(public_key) } }))
+  }
+
+  /** Report the verified compact signature for peer agreement. */
+  signed(signature: Uint8Array) {
+    const compact = bytes(Array.from(signature), 64)
+    return this.send(() => ({ Signed: { signature: compact } }))
   }
 
   /** Authenticate a relay before returning plaintext or a peer storage receipt. */
@@ -123,6 +130,8 @@ export class CreationEnvelopes {
     const body = decodePayload(payload, phase, index)
     await verify(members[sender], signature, transcript(commitment, sender, sequence, body))
     this.received[sender] = sequence
+    if ('Signed' in body)
+      return { kind: 'signed' as const, sender, signature: Uint8Array.from(body.Signed.signature) }
     if ('Stored' in body)
       return { kind: 'stored' as const, sender, publicKey: Uint8Array.from(body.Stored.public_key) }
     const { destination, bytes: encoded } = body.Round
@@ -150,6 +159,8 @@ export class CreationEnvelopes {
 function decodePayload(value: unknown, phase: Phase, index: number): Exclude<Payload, string> {
   if (!value || typeof value !== 'object' || Object.keys(value).length !== 1)
     throw new Error('Invalid relay payload.')
+  if ('Signed' in value && phase === 'Signing')
+    return { Signed: { signature: bytes((value.Signed as Record<string, unknown>).signature, 64) } }
   if ('Stored' in value && phase === 'Keygen') {
     const stored = value.Stored as Record<string, unknown>
     return { Stored: { public_key: compressedKey(stored.public_key) } }

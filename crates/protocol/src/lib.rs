@@ -12,7 +12,7 @@ pub use authentication::SessionAuthentication;
 pub use manifest::{Identity, Manifest};
 pub use relay::{Destination, Envelope, Payload, Phase, ServerMessage};
 pub use session::SessionPurpose;
-pub use signing::{SigningContext, ethereum_address};
+pub use signing::{SigningContext, ethereum_address, verify_signature};
 pub use values::{Prehash, RequestId, WalletId};
 
 /// WebSocket route for wallet operations.

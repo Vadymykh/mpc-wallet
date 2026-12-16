@@ -167,13 +167,17 @@ impl Wallet {
     }
 
     /// Readiness expires with the connection, while membership and approvals persist.
-    pub(super) fn disconnect(&mut self, identity: &Identity) {
+    pub(super) fn disconnect(&mut self, identity: &Identity) -> Vec<Event> {
+        let mut updates = vec![];
         if let Some(wallet_index) = self.member_index(identity) {
             self.ready_members.remove(&wallet_index);
             for entry in &mut self.queue {
-                entry.disconnect(wallet_index);
+                if entry.disconnect(wallet_index) {
+                    updates.push(Event::Transaction(entry.transaction().clone()));
+                }
             }
         }
+        updates
     }
 
     /// The immutable wallet configuration used for every attempt.

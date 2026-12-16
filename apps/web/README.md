@@ -15,7 +15,7 @@ Install the Rust target and CLI once. Rerun `npm run wasm` after changing the Ru
 
 ## Identity backups
 
-Unlock an identity and select **Export backup**. Keep the encrypted `.mpc` file and your password safe and separate. The file contains the identity, wallet names, saved wallet details, encrypted shares and creation reservations. Export a new backup after adding a wallet. A backup can only restore records present when it was exported.
+Unlock an identity and select **Export backup**. Keep the encrypted `.mpc` file and your password safe and separate. The file contains the identity, wallet names, saved wallet details, encrypted shares and creation and signing reservations. Export a new backup after adding a wallet. A backup can only restore records present when it was exported.
 
 Select **Import identity** on the lock screen and supply the file and original password. Import verifies the entire backup before writing it in one transaction. Existing aliases cannot be overwritten. Old JSON backups and identities from the previous browser storage format are unsupported.
 
@@ -30,7 +30,7 @@ Select **Import identity** on the lock screen and supply the file and original p
 
 ## Wallet creation
 
-Run the coordinator with `cargo run -p coordinator` from the repository root. The default endpoint is `ws://127.0.0.1:8080/v1/wallets/ws`. Set `VITE_COORDINATOR_URL` before starting Vite to override it.
+Run the coordinator with `cargo run -p coordinator` from the repository root. During development, Vite proxies both wallet and MPC WebSockets to the coordinator on its own host at `127.0.0.1:8080`. Production builds default to `ws://127.0.0.1:8080/v1/wallets/ws` on the browser host. Set `VITE_COORDINATOR_URL` before starting Vite to override it.
 
 Copy each participant's enrollment string from their dashboard. Create a wallet, paste the other participants' strings, select the threshold and verify the keys before confirming. Share the resulting wallet ID with those participants. Each can use **Join wallet** to review and join.
 
@@ -40,11 +40,21 @@ After everyone joins, the coordinator starts the five-minute MPC session. TypeSc
 
 Restarting the coordinator clears in-memory membership. Local wallets persist. If an active session fails or confirmation is interrupted, leave the unconfirmed wallet unused and create a new wallet with a fresh ID.
 
+## Transaction approval and signing
+
+Run the matching coordinator build and regenerate the WASM bindings with `npm run wasm`. In a confirmed wallet, open **Transactions** and **Create transaction**. Review the chain ID, nonce, recipient, value, fees and calldata before selecting **Submit and approve**. The coordinator receives the request JSON, digest and signed approval. It can read these fields.
+
+Other participants can expand the pending request in **History**. The browser verifies each approval and recomputes the digest from the displayed EIP-1559 call with an empty access list. Unsupported or mismatched requests cannot be approved. Verify contract calldata independently before selecting **Approve and sign**.
+
+Keep the approving tabs open and unlocked. Approval counts persist across reconnects, while readiness expires on disconnect or a failed signing attempt. Select **Rejoin signing** to authorize another attempt. Once the threshold is ready and the wallet is idle, the selected browsers run CGGMP24 in workers. Each worker reserves the attempt nonce in IndexedDB before connecting. A backup only includes reservations made before export.
+
+**Signed** means the browser verified the compact signature and recovery parity against the digest and wallet key. The app does not broadcast transactions.
+
+## Protocol tests
+
 To test against an isolated coordinator, build it with `cargo build -p coordinator` from the repository root and run `node --test tests/coordinator.integration.ts` from `apps/web`.
 
-### Creation protocol tests
-
-Run `npm test` for Web Crypto and HPKE tests, including consent verification, session authentication, signed rounds, replay rejection and storage receipts. The integration command above also authenticates two MPC connections, relays an encrypted test message, crosses the auxiliary barrier and relays a broadcast. It uses synthetic round bytes and does not create a key share.
+Run `npm test` for Web Crypto and HPKE tests, including consent verification, session authentication, signed rounds, replay rejection and storage receipts. The integration command above also authenticates two MPC connections, relays an encrypted test message, crosses the auxiliary barrier and relays a broadcast. It checks approval, disconnect, replay and quorum selection. It uses synthetic round bytes and does not create a key share.
 
 `tests/rust-creation.json` contains public test vectors generated with the workspace Rust `protocol` crate and Rust `hpke` 0.11. The two deterministic test identities use Ed25519 seeds filled with bytes 1 and 2 and X25519 secrets filled with bytes 11 and 12, respectively. The private round uses fresh HPKE randomness. Only use these identities in tests.
 

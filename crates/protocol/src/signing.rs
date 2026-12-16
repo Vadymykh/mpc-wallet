@@ -53,18 +53,22 @@ impl SigningContext {
 
     /// Verify compact low-S ECDSA and return the Ethereum recovery parity.
     pub fn verify(&self, bytes: &[u8]) -> Result<u8> {
-        use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
-        let key = VerifyingKey::from_sec1_bytes(&self.public_key)?;
-        let signature = Signature::from_slice(bytes)?;
-        ensure!(signature.normalize_s().is_none(), "noncanonical signature");
-        let recovery_id =
-            RecoveryId::trial_recovery_from_prehash(&key, &self.digest.0, &signature)?;
-        ensure!(
-            !recovery_id.is_x_reduced(),
-            "signature requires a fresh signing attempt"
-        );
-        Ok(recovery_id.to_byte())
+        verify_signature(&self.public_key, &self.digest, bytes)
     }
+}
+
+/// Verify a compact Ethereum signature and derive its recovery parity.
+pub fn verify_signature(public_key: &[u8], digest: &Prehash, bytes: &[u8]) -> Result<u8> {
+    use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
+    let key = VerifyingKey::from_sec1_bytes(public_key)?;
+    let signature = Signature::from_slice(bytes)?;
+    ensure!(signature.normalize_s().is_none(), "noncanonical signature");
+    let recovery_id = RecoveryId::trial_recovery_from_prehash(&key, &digest.0, &signature)?;
+    ensure!(
+        !recovery_id.is_x_reduced(),
+        "signature requires a fresh signing attempt"
+    );
+    Ok(recovery_id.to_byte())
 }
 
 /// Derives the Ethereum address from the last 20 bytes of the Keccak-256 public key hash.

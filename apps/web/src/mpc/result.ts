@@ -7,7 +7,7 @@ export function ethereumAddress(point: Uint8Array) {
   return '0x' + bytesToHex(keccak_256(point.subarray(1)).subarray(12))
 }
 
-/** Require one matching signed storage receipt from every other signer, even early arrivals. */
+/** Require one matching signed result receipt from every other signer, even early arrivals. */
 export class Receipts {
   /** Authenticated participant indices excluding ourselves. */
   private readonly peers = new Set<number>()
@@ -21,21 +21,21 @@ export class Receipts {
   }
   /** Record the key only after authenticating the sender and its index. */
   accept(sender: number, publicKey: Uint8Array) {
-    if (this.peers.has(sender)) throw new Error('Duplicate storage receipt.')
+    if (this.peers.has(sender)) throw new Error('Duplicate result receipt.')
     this.check(bytesToHex(publicKey))
     this.peers.add(sender)
   }
   /** Compare the local result with early and subsequent receipts. */
   check(key: string) {
     if (this.key !== undefined && this.key !== key)
-      throw new Error('Signers reported different wallet keys.')
+      throw new Error('Signers reported different results.')
     this.key = key
   }
   /** Verified peer receipts so far. */
   get count() {
     return this.peers.size
   }
-  /** Whether every peer has acknowledged storage. */
+  /** Whether every peer has confirmed the result. */
   get complete() {
     return this.count === this.required
   }

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { updateTransactions } from '../src/wallet/transactions.ts'
+import {
+  approvalTranscript,
+  readTransaction,
+  updateTransactions,
+} from '../src/wallet/transactions.ts'
 import { enrollment, participant } from '../src/wallet/protocol.ts'
 const samples = Array.from({ length: 16 }, (_, i) => ({
   signing: (16 + i).toString(16).repeat(32),
@@ -39,24 +43,81 @@ test('a preview must match the derived wallet ID and canonical signer order', as
   assert.throws(() => snapshot(preview, publicKeys))
 })
 
-test('replayed requests retain queue order as live signing updates arrive', () => {
-  const digest = Array(32).fill(2)
-  const request = { id: Array(32).fill(1), digest, json: '{"value":9007199254740993}' }
-  const event = { request, approvals: [{ wallet_index: 0 }], status: 'Pending' }
-  const first = updateTransactions([], 3, event)
-  const queue = updateTransactions(first, 3, { ...event, request: { ...request, id: digest } })
-  const signing = updateTransactions(queue, 3, { ...event, status: { Signing: { digest } } })
+test('replayed requests retain queue order and immutable inputs', () => {
+  const request = {
+    id: Array(32).fill(1),
+    digest: Array(32).fill(2),
+    json: '{"value":9007199254740993}',
+  }
+  const tx = {
+    request,
+    id: '01'.repeat(32),
+    digest: '02'.repeat(32),
+    ready: [0],
+    approvers: [0],
+    status: 'Pending' as const,
+  }
+  const queue = updateTransactions([tx], { ...tx, id: '03'.repeat(32) })
+  const signed = updateTransactions(queue, { ...tx, status: 'Signed', signature: 'ab'.repeat(65) })
   assert.deepEqual(
-    signing.map((tx) => tx.status),
-    ['Signing', 'Pending'],
+    signed.map((t) => t.status),
+    ['Signed', 'Pending'],
   )
-  const signed = updateTransactions(signing, 3, { ...event, status: { Signed: Array(65).fill(0) } })
-  assert.equal(signed[0].status, 'Signed')
-  assert.equal(signed[0].json, request.json)
-  assert.throws(() =>
-    updateTransactions(first, 3, { ...event, request: { ...request, json: '{}' } }),
+  assert.equal(signed[0].request.json, request.json)
+  assert.throws(() => updateTransactions(queue, { ...tx, request: { ...request, json: '{}' } }))
+  assert.throws(() => updateTransactions(signed, tx))
+})
+
+test('only distinct authenticated approvers can form a signing quorum', async () => {
+  const { configure, sign } = await import('../src/wallet/protocol.ts')
+  const { generateKeys, restoreKeys } = await import('../src/scripts/keys.ts')
+  const peers = await Promise.all([0, 1, 2].map(async () => restoreKeys(await generateKeys())))
+  const config = configure(
+    peers.map((p) => p.publicKeys),
+    2,
   )
-  assert.throws(() =>
-    updateTransactions(first, 3, { ...event, approvals: [...event.approvals, ...event.approvals] }),
+  const wallet = {
+    ...config,
+    status: 'Created' as const,
+    publicKey: '02'.repeat(33),
+    joined: [0, 1, 2],
+  }
+  const request = { id: Array(32).fill(1), digest: Array(32).fill(2), json: '{}' }
+  const approvals = await Promise.all(
+    [2, 0].map(async (wallet_index) => ({
+      wallet_index,
+      signature: await sign(
+        peers.find((p) => p.publicKeys.signing === config.members[wallet_index].signing)!.signing,
+        approvalTranscript(config, request),
+      ),
+    })),
   )
+  const context = {
+    nonce: Array(32).fill(3),
+    wallet_indices: [2, 0],
+    public_key: Array(33).fill(2),
+    digest: request.digest,
+  }
+  const event = { request, approvals, ready: [0, 2], status: { Signing: context } }
+  const tx = await readTransaction(wallet, event)
+  assert.equal(tx.status, 'Signing')
+  assert.equal(tx.review, undefined)
+  await assert.rejects(
+    readTransaction(wallet, { ...event, request: { ...request, json: '{"value":"1"}' } }),
+  )
+  await assert.rejects(
+    readTransaction(wallet, { ...event, approvals: [approvals[0], approvals[0]] }),
+  )
+  await assert.rejects(readTransaction(wallet, { ...event, ready: [1] }))
+  for (const change of [
+    { wallet_indices: [0, 0] },
+    { wallet_indices: [1, 0] },
+    { wallet_indices: [0] },
+    { digest: request.id },
+    { public_key: Array(33).fill(3) },
+  ]) {
+    await assert.rejects(
+      readTransaction(wallet, { ...event, status: { Signing: { ...context, ...change } } }),
+    )
+  }
 })

@@ -1,17 +1,17 @@
 import { transfer } from './transactionFixture.ts'
-import type { Transaction } from '../src/wallet/transactions.ts'
+import type { SigningSession, Transaction } from '../src/wallet/transactions.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { Coordinator } from '../src/wallet/coordinator.ts'
 import { authenticateCreation, type Creation } from '../src/mpc/creation.ts'
-import { CreationEnvelopes } from '../src/mpc/envelope.ts'
+import { SessionEnvelopes } from '../src/mpc/envelope.ts'
 import { encode, configure, type Wallet } from '../src/wallet/protocol.ts'
 import { generateKeys, restoreKeys } from '../src/scripts/keys.ts'
 
 test(
-  'browser members join, exchange MPC messages and receive a submitted transfer',
+  'browser members review a transfer and rejoin after disconnect to form a signing quorum',
   { timeout: 15000 },
   async (t) => {
     const server = spawn('../../target/debug/coordinator', ['127.0.0.1:0'], {
@@ -25,14 +25,17 @@ test(
       }),
     ])
     const url = 'ws://' + line.toString().trim().split(' ').at(-1) + '/v1/wallets/ws'
-    /** Connect a fresh browser identity and collect live membership updates. */
-    async function connect() {
-      const { publicKeys, signing, encryption } = await restoreKeys(await generateKeys())
+    /** Connect a new or returning browser identity and collect live membership updates. */
+    async function connect(identity?: Awaited<ReturnType<typeof restoreKeys>>) {
+      const { publicKeys, signing, encryption } =
+        identity ?? (await restoreKeys(await generateKeys()))
       assert.ok(publicKeys && signing && encryption)
       const updates: Wallet[] = []
       const ready = Promise.withResolvers<void>()
       const creation = Promise.withResolvers<Creation>()
       const created = Promise.withResolvers<void>()
+      const offline = Promise.withResolvers<Transaction>()
+      const selected = Promise.withResolvers<SigningSession>()
       const received = Promise.withResolvers<{ id: string; items: Transaction[] }>()
       const client = new Coordinator(
         url,
@@ -45,11 +48,17 @@ test(
         ready.resolve,
         ready.reject,
         creation.resolve,
-        (id, items) => received.resolve({ id, items }),
+        (id, items) => {
+          received.resolve({ id, items })
+          if (items[0]?.ready.length === 0) offline.resolve(items[0])
+        },
+        selected.resolve,
       )
       t.after(() => client.close())
       await ready.promise
       return {
+        offline: offline.promise,
+        selected: selected.promise,
         created: created.promise,
         received: received.promise,
         client,
@@ -90,7 +99,7 @@ test(
       const start = next()
       socket.send(encode(await authenticateCreation(session, signer.signing, Challenge)))
       assert.deepEqual(await start, { Start: 'Auxiliary' })
-      return { socket, next, index: session.index, relay: new CreationEnvelopes(session, signer) }
+      return { socket, next, index: session.index, relay: new SessionEnvelopes(session, signer) }
     }
     const [a, b] = await Promise.all([attach(alice), attach(bob)])
     const plaintext = encode({ round: 1 })
@@ -119,11 +128,29 @@ test(
     assert.equal(id, config.id)
     assert.deepEqual(await alice.received, { id, items })
     assert.equal(items.length, 1)
-    assert.equal(items[0].approvals, 1)
+    assert.equal(items[0].approvers.length, 1)
     assert.equal(items[0].status, 'Pending')
     assert.equal(
       items[0].digest,
       '9a0ffccba4fa845d874f5f62a66c8bb02b67e6b64e55ca416a9f44bdbd5609c0',
     )
+    assert.equal(items[0].ready.length, 1)
+    assert.equal(items[0].review?.value, '1')
+    alice.client.close()
+    const disconnected = await bob.offline
+    assert.deepEqual(disconnected.approvers, items[0].approvers)
+    await bob.client.approve(config, disconnected)
+    const returning = await connect(alice)
+    const [pending] = (await returning.received).items
+    assert.equal(pending.status, 'Pending')
+    assert.equal(pending.approvers.length, 2)
+    assert.equal(pending.ready.length, 1)
+    await returning.client.approve(config, pending)
+    const [firstSigner, secondSigner] = await Promise.all([returning.selected, bob.selected])
+    assert.deepEqual(firstSigner.commitment, secondSigner.commitment)
+    assert.equal(firstSigner.index, 0)
+    assert.equal(secondSigner.index, 1)
+    assert.deepEqual(firstSigner.members, [alice.publicKeys, bob.publicKeys])
+    assert.deepEqual(firstSigner.context.digest, items[0].request.digest)
   },
 )

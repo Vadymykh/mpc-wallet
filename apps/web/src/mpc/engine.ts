@@ -1,13 +1,13 @@
 import { Action, Creation, type Primes } from '../../wasm/signer_wasm.js'
 import type { Creation as Session } from './creation.ts'
-import { CreationEnvelopes } from './envelope.ts'
+import { SessionEnvelopes } from './envelope.ts'
 
 /** One signer drives the same authenticated round exchange in the benchmark and real sessions. */
 export class Engine {
   /** Private CGGMP24 phase state, confined to the worker. */
   readonly machine: Creation
   /** All phases share the same sequence counters. */
-  readonly relay: CreationEnvelopes
+  readonly relay: SessionEnvelopes
   /** Current domain for signed messages. */
   private phase: 'Auxiliary' | 'Keygen' = 'Auxiliary'
 
@@ -24,7 +24,7 @@ export class Engine {
       session.members.length,
       session.manifest.threshold,
     )
-    this.relay = new CreationEnvelopes(session, keys)
+    this.relay = new SessionEnvelopes(session, keys)
   }
 
   /** Only the coordinator's key generation barrier authorizes this transition. */
@@ -36,6 +36,7 @@ export class Engine {
   /** Route signed peer receipts separately from protocol inputs. */
   async receive(envelope: unknown) {
     const message = await this.relay.receive(this.phase, envelope)
+    if (message.kind === 'signed') throw new Error('Unexpected signing receipt.')
     if (message.kind === 'stored') return message
     try {
       this.machine.receive(
@@ -50,7 +51,7 @@ export class Engine {
   }
 
   /** Encrypt and sign all outgoing rounds until the machine requests input or finishes. */
-  async advance(send: (envelope: Awaited<ReturnType<CreationEnvelopes['round']>>) => void) {
+  async advance(send: (envelope: Awaited<ReturnType<SessionEnvelopes['round']>>) => void) {
     for (;;) {
       const step = this.machine.proceed()
       const { action, recipient } = step

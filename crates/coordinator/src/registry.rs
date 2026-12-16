@@ -217,8 +217,17 @@ impl RegistryState {
     /// Keep signed approvals but release readiness when the connection ends.
     fn disconnect(&mut self, identity: &Identity) {
         self.online.remove(&identity.signing);
-        for wallet in self.wallets.values_mut() {
-            wallet.disconnect(identity);
+        let mut updates = Vec::new();
+        for (id, wallet) in &mut self.wallets {
+            updates.extend(
+                wallet
+                    .disconnect(identity)
+                    .into_iter()
+                    .map(|event| (*id, event)),
+            );
+        }
+        for (id, event) in updates {
+            self.notify_members(id, event);
         }
     }
 

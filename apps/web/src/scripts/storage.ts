@@ -38,7 +38,7 @@ type Account = {
 }
 
 /** Each wallet component has a distinct authenticated key. */
-type Kind = 'name' | 'attempt' | 'details' | 'share'
+type Kind = 'name' | 'attempt' | 'signing' | 'details' | 'share'
 type Location = [alias: string, kind: Kind, id: string]
 type RecordBytes = Uint8Array<ArrayBuffer>
 
@@ -139,6 +139,15 @@ export async function reserveCreation(identity: Identity, id: string) {
   return token
 }
 
+/** Burn the signing nonce before connecting, even if the worker later aborts. */
+export async function reserveSigning(identity: Identity, id: string, nonce: string) {
+  validateId(id)
+  const location = key(identity, 'signing', nonce)
+  const data = await sealJson(identity.storage.wallets, location, id)
+  const { tx, records } = await checked(identity, 'readwrite')
+  await Promise.all([records.add(data, location), tx.done])
+}
+
 /** Commit metadata and the opaque CGGMP24 share once, before sending Stored. */
 export async function saveWallet(
   identity: Identity,
@@ -230,7 +239,10 @@ export async function importIdentity(file: Blob, password: string) {
   if (typeof archive.credentials !== 'string' || !Array.isArray(archive.records))
     throw new Error('Invalid backup.')
   const entries = archive.records.map(({ kind, id, data }) => {
-    if (!['name', 'attempt', 'details', 'share'].includes(kind) || typeof data !== 'string')
+    if (
+      !['name', 'attempt', 'signing', 'details', 'share'].includes(kind) ||
+      typeof data !== 'string'
+    )
       throw new Error('Invalid record.')
     validateId(id)
     return { kind, id, data: hexToBytes(data) }

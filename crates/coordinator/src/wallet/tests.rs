@@ -11,7 +11,10 @@ use protocol::{WalletId, workflow::TransactionStatus};
 fn disconnect_requires_fresh_readiness() -> Result<()> {
     let mut wallet = wallet_with_two_ready_requests(WalletId([1; 32]))?;
     let identity = wallet.manifest.signer(0)?.clone();
-    wallet.disconnect(&identity);
+    let updates = wallet.disconnect(&identity);
+    assert_eq!(updates.len(), 2);
+    assert!(updates.iter().all(|event| matches!(event, Event::Transaction(tx) if tx.ready == [1].into() && tx.approvals.len()==2)));
+    assert!(wallet.disconnect(&identity).is_empty());
     assert!(wallet.next_attempt().is_none());
     for entry in &wallet.queue {
         assert_eq!(entry.transaction().approvals.len(), 2);

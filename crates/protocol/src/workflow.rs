@@ -68,6 +68,8 @@ pub struct TransactionState {
     pub request: SigningRequest,
     /// Distinct participant approvals.
     pub approvals: Vec<Consent>,
+    /// Approvers currently available on an authenticated connection.
+    pub ready: std::collections::BTreeSet<u16>,
     /// Current signing progress.
     pub status: TransactionStatus,
 }

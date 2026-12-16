@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>CGGMP24 browser benchmark</title>
+    <style>
+      body {
+        margin: 8vh auto;
+        padding: 0 5%;
+        max-width: 780px;
+        font: 16px/1.6 system-ui;
+        background: #0b1016;
+        color: #eef3fa;
+      }
+      small,
+      output {
+        color: #71edc2;
+      }
+      output {
+        float: right;
+      }
+      p {
+        color: #b2c3d6;
+      }
+      button,
+      pre {
+        background: #131b24;
+        color: inherit;
+        border: 1px solid #344659;
+        border-radius: 12px;
+        padding: 14px;
+      }
+      button {
+        font: inherit;
+        cursor: pointer;
+        margin: 0 6px 8px 0;
+      }
+      button:hover:enabled {
+        border-color: #71edc2;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      pre {
+        min-height: 12rem;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <output>0.0 s</output><small>MPC WALLET · LOCAL BENCHMARK</small>
+    <h1>CGGMP24 in the browser</h1>
+    <p>
+      Three workers each generate four fresh 1536-bit safe primes. The creation test also runs
+      auxiliary generation and threshold key generation. This can take several minutes and use three
+      CPU cores. All test keys are discarded.
+    </p>
+    <button id="primes">Benchmark primes</button><button id="creation">Run 2-of-3 creation</button
+    ><button id="stop" disabled>Stop</button>
+    <pre aria-live="polite"></pre>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

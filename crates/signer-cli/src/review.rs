@@ -69,6 +69,7 @@ mod tests {
                 json: "{}".into(),
             },
             approvals: vec![],
+            ready: Default::default(),
             status: TransactionStatus::Pending,
         };
         review.record_transaction(&transaction)?;
