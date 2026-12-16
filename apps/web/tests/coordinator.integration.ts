@@ -15,6 +15,7 @@ test(
   { timeout: 15000 },
   async (t) => {
     const server = spawn('../../target/debug/coordinator', ['127.0.0.1:0'], {
+      env: { ...process.env, RUST_LOG: 'info' },
       stdio: ['ignore', 'pipe', 'inherit'],
     })
     t.after(() => server.kill())

@@ -1,13 +1,13 @@
 //! Track connected identities and dispatch commands to the appropriate wallet.
 
 use crate::session::Session;
-use crate::wallet::{Attempt, AttemptResult, Wallet};
+use crate::wallet::{AttemptResult, Wallet};
 use anyhow::{Context, Result, ensure};
 use protocol::{
-    Envelope, Identity, MPC_TIMEOUT, ServerMessage, SessionPurpose, WalletId,
+    Envelope, Identity, MPC_TIMEOUT, ServerMessage, WalletId,
     workflow::{Command, ConsentScope, Event},
 };
-use std::{collections::HashMap, io::Write, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 /// Share coordinator state across wallet connections, MPC connections and attempt monitors.
@@ -152,6 +152,7 @@ impl RegistryState {
 
     /// Reply to inspections privately. After a join or approval, notify members before
     /// scheduling work. A session setup error leaves the join or approval in place.
+    #[tracing::instrument(skip_all, fields(identity_id = %hex::encode(identity.signing)))]
     fn apply_command(
         &mut self,
         identity: &Identity,
@@ -184,12 +185,7 @@ impl RegistryState {
                     .entry(wallet_id)
                     .or_insert_with(|| Wallet::new(manifest, nonce));
                 let event = wallet.join(consent);
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "wallet_join wallet={} signer={} consent=accepted",
-                    hex::encode(wallet_id.0),
-                    hex::encode(identity.signing)
-                );
+                tracing::info!(wallet_id = %hex::encode(wallet_id.0), "Wallet join accepted");
                 (wallet_id, event)
             }
             Command::ApproveTransaction {
@@ -200,13 +196,7 @@ impl RegistryState {
                 let wallet = self.wallets.get_mut(&wallet_id).context("unknown wallet")?;
                 let request_id = request.id;
                 let event = wallet.approve_transaction(identity, request, consent)?;
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "transaction_approval wallet={} request={} signer={} consent=accepted",
-                    hex::encode(wallet_id.0),
-                    hex::encode(request_id.0),
-                    hex::encode(identity.signing)
-                );
+                tracing::info!(wallet_id = %hex::encode(wallet_id.0), transaction_id = %hex::encode(request_id.0), "Transaction approval accepted");
                 (wallet_id, event)
             }
         };
@@ -258,13 +248,9 @@ impl RegistryState {
         let Some(attempt) = wallet.next_attempt() else {
             return Ok(None);
         };
-        let purpose = match &attempt {
-            Attempt::Creation => SessionPurpose::Creation,
-            Attempt::Signing { context, .. } => SessionPurpose::Signing(context.clone()),
-        };
         let (result_sender, completion) = oneshot::channel();
         // Leave the wallet idle if session setup fails.
-        let session = Session::new(wallet.manifest(), purpose, result_sender)?;
+        let session = Session::new(wallet.manifest(), &attempt, result_sender)?;
         let event = wallet.start_attempt(attempt);
         let commitment = session.commitment;
         // Signers can join by commitment as soon as they receive the event.

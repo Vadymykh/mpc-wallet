@@ -6,18 +6,18 @@
 //! All participants must connect before the first phase and agree on the final
 //! public result. An unfinished attempt can be aborted at any point.
 
-use crate::wallet::AttemptResult;
+use crate::wallet::{Attempt, AttemptResult};
 use anyhow::{Context, Result, ensure};
 use protocol::{
     Destination, Envelope, Identity, Manifest, Payload, Phase, ServerMessage, SessionPurpose,
 };
-use std::io::Write;
 use tokio::sync::{mpsc, oneshot};
+use tracing::{Span, info, warn};
 
 /// Coordinator state for one wallet session. Vectors use session indices.
 pub(super) struct Session {
     /// Public identifiers shared by the attempt's lifecycle logs.
-    log_context: String,
+    span: Span,
     /// Public identities in session order.
     signers: Vec<Identity>,
     /// Session commitment used to verify that incoming envelopes belong to this attempt.
@@ -74,29 +74,37 @@ enum ParticipantProgress {
 
 impl Session {
     /// Derive the signers and commitment from the same scheduled work.
+    #[tracing::instrument(name = "mpc", parent = None, skip_all, fields(
+        wallet_id = %hex::encode(wallet.wallet_id.0), transaction_id, session_id, operation
+    ))]
     pub(super) fn new(
         wallet: &Manifest,
-        purpose: SessionPurpose,
+        attempt: &Attempt,
         result_sender: oneshot::Sender<AttemptResult>,
     ) -> Result<Self> {
+        let span = Span::current();
+        let purpose = match attempt {
+            Attempt::Creation => {
+                span.record("operation", "creation");
+                SessionPurpose::Creation
+            }
+            Attempt::Signing {
+                transaction_id,
+                context,
+                ..
+            } => {
+                span.record("operation", "signing");
+                span.record("transaction_id", hex::encode(transaction_id.0));
+                SessionPurpose::Signing(context.clone())
+            }
+        };
         let signers = purpose.signers(wallet)?;
         let commitment = purpose.commitment(wallet)?;
         let participant_count = signers.len();
-        let operation = match purpose {
-            SessionPurpose::Creation => "creation",
-            SessionPurpose::Signing(_) => "signing",
-        };
-        let log_context = format!(
-            "wallet={} session={} operation={operation}",
-            hex::encode(wallet.wallet_id.0),
-            hex::encode(commitment)
-        );
-        let _ = writeln!(
-            std::io::stderr(),
-            "mpc_phase {log_context} phase=Joining status=started"
-        );
+        span.record("session_id", hex::encode(commitment));
+        info!(phase = %"Joining", "Phase started");
         Ok(Self {
-            log_context,
+            span,
             signers,
             commitment,
             purpose,
@@ -122,22 +130,13 @@ impl Session {
         ensure!(participant.sender.is_none(), "signer is already connected");
         let (sender, receiver) = mpsc::channel(64);
         participant.sender = Some(sender);
-        let _ = writeln!(
-            std::io::stderr(),
-            "mpc_join {} signer={} index={session_index}",
-            self.log_context,
-            hex::encode(self.signers[usize::from(session_index)].signing)
-        );
+        info!(parent: &self.span, identity_id = %hex::encode(self.signers[usize::from(session_index)].signing), session_index, "Signer joined session");
         if self.participants.iter().all(|peer| peer.sender.is_some()) {
             let phase = match self.purpose {
                 SessionPurpose::Creation => Phase::Auxiliary,
                 SessionPurpose::Signing(_) => Phase::Signing,
             };
-            let _ = writeln!(
-                std::io::stderr(),
-                "mpc_phase {} phase=Joining status=finished",
-                self.log_context
-            );
+            info!(parent: &self.span, phase = %"Joining", "Phase completed");
             if let Err(error) = self.start_phase(phase) {
                 self.abort();
                 return Err(error);
@@ -185,11 +184,7 @@ impl Session {
             SessionStatus::Running(phase) => format!("{phase:?}"),
             SessionStatus::Completed | SessionStatus::Aborted => return,
         };
-        let _ = writeln!(
-            std::io::stderr(),
-            "mpc_phase {} phase={phase} status=aborted",
-            self.log_context
-        );
+        warn!(parent: &self.span, %phase, "Phase aborted");
         self.status = SessionStatus::Aborted;
         self.result_sender.take();
         for sender in self
@@ -235,11 +230,7 @@ impl Session {
             .iter()
             .all(|participant| participant.progress == ParticipantProgress::AuxiliaryComplete)
         {
-            let _ = writeln!(
-                std::io::stderr(),
-                "mpc_phase {} phase=Auxiliary status=finished",
-                self.log_context
-            );
+            info!(parent: &self.span, phase = ?Phase::Auxiliary, "Phase completed");
             self.start_phase(Phase::Keygen)?;
         }
 
@@ -303,11 +294,7 @@ impl Session {
                 let _ = sender.send(result);
             }
             if let SessionStatus::Running(phase) = self.status {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "mpc_phase {} phase={phase:?} status=finished",
-                    self.log_context
-                );
+                info!(parent: &self.span, ?phase, "Phase completed");
             }
             self.status = SessionStatus::Completed;
             self.participants.clear();
@@ -318,11 +305,7 @@ impl Session {
     /// Notify every participant that the next protocol phase can begin.
     fn start_phase(&mut self, phase: Phase) -> Result<()> {
         self.status = SessionStatus::Running(phase);
-        let _ = writeln!(
-            std::io::stderr(),
-            "mpc_phase {} phase={phase:?} status=started",
-            self.log_context
-        );
+        info!(parent: &self.span, ?phase, "Phase started");
         for recipient in 0..self.participants.len() {
             self.deliver(recipient, ServerMessage::Start(phase))?;
         }

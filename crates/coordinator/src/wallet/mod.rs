@@ -5,7 +5,7 @@ pub(crate) mod tests;
 mod transaction;
 use anyhow::{Result, ensure};
 use protocol::{
-    Identity, Manifest, SigningContext,
+    Identity, Manifest, RequestId, SigningContext,
     workflow::{Consent, ConsentScope, Event, SigningRequest, WalletState, WalletStatus},
 };
 use std::collections::HashSet;
@@ -33,6 +33,8 @@ pub(super) enum Attempt {
     Creation,
     /// The first ready request in arrival order.
     Signing {
+        /// Public request identifier for this attempt.
+        transaction_id: RequestId,
         /// Position in the append-only queue.
         queue_index: usize,
         /// Fresh nonce and selected quorum.
@@ -201,6 +203,7 @@ impl Wallet {
                     .find_map(|(queue_index, entry)| {
                         let context = entry.plan_signing(threshold, public_key)?;
                         Some(Attempt::Signing {
+                            transaction_id: entry.transaction().request.id,
                             queue_index,
                             context,
                         })
@@ -220,6 +223,7 @@ impl Wallet {
             Attempt::Signing {
                 queue_index,
                 context,
+                ..
             } => Event::Transaction(self.queue[queue_index].start_signing(context)),
         }
     }
