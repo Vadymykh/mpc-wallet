@@ -11,13 +11,11 @@ use anyhow::{Context, Result, ensure};
 use protocol::{
     Destination, Envelope, Identity, Manifest, Payload, Phase, ServerMessage, SessionPurpose,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tracing::{Span, info, warn};
 
 /// Coordinator state for one wallet session. Vectors use session indices.
 pub(super) struct Session {
-    /// Public identifiers shared by the attempt's lifecycle logs.
-    span: Span,
     /// Public identities in session order.
     signers: Vec<Identity>,
     /// Session commitment used to verify that incoming envelopes belong to this attempt.
@@ -25,6 +23,14 @@ pub(super) struct Session {
     /// Scheduled operation and its public inputs.
     purpose: SessionPurpose,
 
+    /// Serialize only changes to the running protocol.
+    state: Mutex<SessionState>,
+}
+
+/// Mutable progress shared by the connected signers.
+struct SessionState {
+    /// Public identifiers shared by the attempt's lifecycle logs.
+    span: Span,
     /// Current lifecycle state and, during execution, active phase.
     status: SessionStatus,
     /// Signer state in session order, cleared after everyone confirms the result.
@@ -104,41 +110,44 @@ impl Session {
         span.record("session_id", hex::encode(commitment));
         info!(phase = %"Joining", "Phase started");
         Ok(Self {
-            span,
             signers,
             commitment,
             purpose,
-            status: SessionStatus::Joining,
-            participants: (0..participant_count)
-                .map(|_| Participant::default())
-                .collect(),
-            result: None,
-            result_sender: Some(result_sender),
+            state: Mutex::new(SessionState {
+                span,
+                status: SessionStatus::Joining,
+                participants: (0..participant_count)
+                    .map(|_| Participant::default())
+                    .collect(),
+                result: None,
+                result_sender: Some(result_sender),
+            }),
         })
     }
 
     /// Attach one authenticated signer. Start only when all signers have connected.
-    pub(super) fn join(&mut self, session_index: u16) -> Result<mpsc::Receiver<ServerMessage>> {
+    pub(super) async fn join(&self, session_index: u16) -> Result<mpsc::Receiver<ServerMessage>> {
+        let mut state = self.state.lock().await;
         ensure!(
-            self.status == SessionStatus::Joining,
+            state.status == SessionStatus::Joining,
             "wallet session already started or closed"
         );
-        let participant = self
+        let participant = state
             .participants
             .get_mut(usize::from(session_index))
             .context("inactive signer")?;
         ensure!(participant.sender.is_none(), "signer is already connected");
         let (sender, receiver) = mpsc::channel(64);
         participant.sender = Some(sender);
-        info!(parent: &self.span, identity_id = %hex::encode(self.signers[usize::from(session_index)].signing), session_index, "Signer joined session");
-        if self.participants.iter().all(|peer| peer.sender.is_some()) {
+        info!(parent: &state.span, identity_id = %hex::encode(self.signers[usize::from(session_index)].signing), session_index, "Signer joined session");
+        if state.participants.iter().all(|peer| peer.sender.is_some()) {
             let phase = match self.purpose {
                 SessionPurpose::Creation => Phase::Auxiliary,
                 SessionPurpose::Signing(_) => Phase::Signing,
             };
-            info!(parent: &self.span, phase = %"Joining", "Phase completed");
-            if let Err(error) = self.start_phase(phase) {
-                self.abort();
+            info!(parent: &state.span, phase = %"Joining", "Phase completed");
+            if let Err(error) = state.start_phase(phase) {
+                state.abort();
                 return Err(error);
             }
         }
@@ -146,39 +155,87 @@ impl Session {
     }
 
     /// Authenticate every message before dispatching it to the active phase.
-    pub(super) fn relay(&mut self, sender_index: u16, envelope: Envelope) -> Result<()> {
-        let session_index = self.verify_envelope(sender_index, &envelope)?;
+    pub(super) async fn relay(&self, sender_index: u16, envelope: Envelope) -> Result<()> {
+        ensure!(
+            sender_index == envelope.sender,
+            "signer does not own connection"
+        );
+        envelope.verify(&self.signers, self.commitment)?;
+        let session_index = usize::from(sender_index);
         match &envelope.payload {
             Payload::Round {
                 phase, destination, ..
             } => {
+                let state = self.accept_sequence(&envelope).await?;
                 ensure!(
-                    self.status == SessionStatus::Running(*phase),
+                    state.status == SessionStatus::Running(*phase),
                     "unexpected protocol phase"
                 );
                 match destination {
-                    Destination::Broadcast => self.broadcast_envelope(session_index, envelope),
+                    Destination::Broadcast => state.broadcast_envelope(session_index, envelope),
                     Destination::Private { recipient, .. } => {
                         ensure!(*recipient != sender_index, "invalid private message");
-                        self.deliver(usize::from(*recipient), ServerMessage::Relay(envelope))
+                        state.deliver(usize::from(*recipient), ServerMessage::Relay(envelope))
                     }
                 }
             }
-            Payload::AuxiliaryComplete => self.record_auxiliary_completion(session_index),
+            Payload::AuxiliaryComplete => self
+                .accept_sequence(&envelope)
+                .await?
+                .record_auxiliary_completion(session_index),
             Payload::Stored { public_key } => {
-                let result = self.verify_storage_receipt(session_index, public_key)?;
-                self.record_confirmation(session_index, envelope, result)
+                protocol::ethereum_address(public_key)?;
+                let result = AttemptResult::PublicKey(public_key.clone());
+                self.accept_sequence(&envelope).await?.record_confirmation(
+                    session_index,
+                    envelope,
+                    result,
+                )
             }
             Payload::Signed { signature } => {
-                let result = self.verify_signature(session_index, signature)?;
-                self.record_confirmation(session_index, envelope, result)
+                let SessionPurpose::Signing(signing) = &self.purpose else {
+                    anyhow::bail!("unexpected signature during wallet creation");
+                };
+                let parity = signing.verify(signature)?;
+                let mut recoverable = signature.clone();
+                recoverable.push(parity);
+                self.accept_sequence(&envelope).await?.record_confirmation(
+                    session_index,
+                    envelope,
+                    AttemptResult::Signature(recoverable),
+                )
             }
         }
     }
 
+    /// Stop accepting messages from any connection to this attempt.
+    pub(super) async fn abort(&self) {
+        self.state.lock().await.abort();
+    }
+
+    /// Keep the replay check and dispatch atomic after cryptographic verification.
+    async fn accept_sequence(
+        &self,
+        envelope: &Envelope,
+    ) -> Result<tokio::sync::MutexGuard<'_, SessionState>> {
+        let mut state = self.state.lock().await;
+        let participant = state
+            .participants
+            .get_mut(usize::from(envelope.sender))
+            .context("inactive signer")?;
+        ensure!(
+            envelope.sequence > participant.last_sequence,
+            "replayed message"
+        );
+        participant.last_sequence = envelope.sequence;
+        Ok(state)
+    }
+}
+
+impl SessionState {
     /// Marks an unfinished session as aborted and tries to notify each connected signer
     /// before closing its outbound queue.
-    pub(super) fn abort(&mut self) {
+    fn abort(&mut self) {
         let phase = match self.status {
             SessionStatus::Joining => "Joining".to_owned(),
             SessionStatus::Running(phase) => format!("{phase:?}"),
@@ -194,26 +251,6 @@ impl Session {
         {
             let _ = sender.try_send(ServerMessage::Error("wallet session aborted".into()));
         }
-    }
-
-    /// Check the connection, signature and replay counter before returning the session index.
-    fn verify_envelope(&mut self, sender_index: u16, envelope: &Envelope) -> Result<usize> {
-        ensure!(
-            sender_index == envelope.sender,
-            "signer does not own connection"
-        );
-        envelope.verify(&self.signers, self.commitment)?;
-        let session_index = usize::from(sender_index);
-        let participant = self
-            .participants
-            .get_mut(session_index)
-            .context("inactive signer")?;
-        ensure!(
-            envelope.sequence > participant.last_sequence,
-            "replayed message"
-        );
-        participant.last_sequence = envelope.sequence;
-        Ok(session_index)
     }
 
     /// Start key generation only after all participants finish auxiliary generation.
@@ -237,38 +274,6 @@ impl Session {
         Ok(())
     }
 
-    /// Accept storage receipts only after auxiliary generation and key validation.
-    fn verify_storage_receipt(
-        &self,
-        session_index: usize,
-        public_key: &[u8],
-    ) -> Result<AttemptResult> {
-        ensure!(
-            self.status == SessionStatus::Running(Phase::Keygen)
-                && self.participants[session_index].progress
-                    == ParticipantProgress::AuxiliaryComplete,
-            "unexpected share confirmation"
-        );
-        protocol::ethereum_address(public_key)?;
-        Ok(AttemptResult::PublicKey(public_key.to_vec()))
-    }
-
-    /// Verify the signature and include recovery parity in the value peers must agree on.
-    fn verify_signature(&self, session_index: usize, signature: &[u8]) -> Result<AttemptResult> {
-        ensure!(
-            self.status == SessionStatus::Running(Phase::Signing)
-                && self.participants[session_index].progress == ParticipantProgress::Initial,
-            "unexpected signature"
-        );
-        let SessionPurpose::Signing(signing) = &self.purpose else {
-            anyhow::bail!("unexpected signature during wallet creation");
-        };
-        let parity = signing.verify(signature)?;
-        let mut recoverable_signature = signature.to_vec();
-        recoverable_signature.push(parity);
-        Ok(AttemptResult::Signature(recoverable_signature))
-    }
-
     /// Relay each matching confirmation to peers immediately. Report the result to the
     /// scheduler only after every participant confirms it.
     fn record_confirmation(
@@ -277,6 +282,15 @@ impl Session {
         envelope: Envelope,
         result: AttemptResult,
     ) -> Result<()> {
+        let (phase, progress) = match &result {
+            AttemptResult::PublicKey(_) => (Phase::Keygen, ParticipantProgress::AuxiliaryComplete),
+            AttemptResult::Signature(_) => (Phase::Signing, ParticipantProgress::Initial),
+        };
+        ensure!(
+            self.status == SessionStatus::Running(phase)
+                && self.participants[session_index].progress == progress,
+            "unexpected confirmation"
+        );
         if let Some(first) = &self.result {
             ensure!(*first == result, "signers reported different results");
         } else {

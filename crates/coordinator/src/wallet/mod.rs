@@ -6,7 +6,7 @@ mod transaction;
 use anyhow::{Result, ensure};
 use protocol::{
     Identity, Manifest, RequestId, SigningContext,
-    workflow::{Consent, ConsentScope, Event, SigningRequest, WalletState, WalletStatus},
+    workflow::{Consent, Event, SigningRequest, WalletState, WalletStatus},
 };
 use std::collections::HashSet;
 use transaction::QueuedTransaction;
@@ -127,7 +127,7 @@ impl Wallet {
         Event::WalletUpdated(self.snapshot())
     }
 
-    /// Validate consent before creating or updating a queued request.
+    /// Apply a verified approval after checking membership and wallet state.
     pub(super) fn approve_transaction(
         &mut self,
         identity: &Identity,
@@ -142,8 +142,6 @@ impl Wallet {
             self.member_index(identity) == Some(consent.wallet_index),
             "not joined"
         );
-        request.validate()?;
-        consent.verify(&self.manifest, ConsentScope::ApproveTransaction(&request))?;
 
         let entry = match self
             .queue

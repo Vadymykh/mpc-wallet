@@ -18,9 +18,10 @@ async fn run(socket: &mut WebSocket, registry: &Registry) -> Result<()> {
     let (challenge, authentication) = request_proof::<SessionAuthentication>(socket).await?;
     let commitment = authentication.verify(challenge)?;
     let session_index = authentication.session_index;
-    let mut outbound_messages = registry.join_session(&commitment, session_index).await?;
+    let session = registry.session(&commitment).await?;
+    let mut outbound_messages = session.join(session_index).await?;
 
-    // Socket writes happen outside the registry lock so a slow client cannot hold it.
+    // Socket writes happen outside the session lock so a slow client cannot hold it.
     let result = tokio::time::timeout(MPC_TIMEOUT, async {
         loop {
             tokio::select! {
@@ -30,7 +31,7 @@ async fn run(socket: &mut WebSocket, registry: &Registry) -> Result<()> {
                 }
                 message = receive::<Envelope>(socket) => {
                     let message = message?;
-                    registry.relay(&commitment, session_index, message).await?;
+                    session.relay(session_index, message).await?;
                 }
             }
         }
@@ -38,6 +39,6 @@ async fn run(socket: &mut WebSocket, registry: &Registry) -> Result<()> {
     .await;
 
     // Losing a signer aborts an unfinished attempt. Completed sessions ignore aborts.
-    registry.abort_session(&commitment).await;
+    session.abort().await;
     result?
 }
