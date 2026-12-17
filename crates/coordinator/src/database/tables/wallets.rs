@@ -1,5 +1,5 @@
 //! Wallet configuration and creation status queries.
-use protocol::{Identity, WalletId};
+use protocol::{Identity, Manifest, WalletId};
 use sqlx::PgConnection;
 
 /// Stored wallet configuration without its signer roster.
@@ -47,4 +47,66 @@ pub(crate) async fn joined_by(
     .bind(identity.encryption)
     .fetch_all(connection)
     .await
+}
+
+/// Insert a pending wallet or lock the existing row before allocating join order.
+pub(crate) async fn initialize_or_lock(
+    connection: &mut PgConnection,
+    manifest: &Manifest,
+) -> anyhow::Result<bool> {
+    let inserted = sqlx::query(
+        "INSERT INTO wallets (id, protocol_version, nonce, threshold)
+         VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(manifest.wallet_id.0)
+    .bind(i16::from(manifest.version))
+    .bind(manifest.nonce)
+    .bind(i16::try_from(manifest.threshold)?)
+    .execute(&mut *connection)
+    .await?
+    .rows_affected()
+        == 1;
+
+    if !inserted {
+        sqlx::query("SELECT id FROM wallets WHERE id = $1 FOR UPDATE")
+            .bind(manifest.wallet_id.0)
+            .fetch_one(connection)
+            .await?;
+    }
+    Ok(inserted)
+}
+
+/// Claim a pending wallet only when every roster member has joined.
+pub(crate) async fn claim_creation(
+    connection: &mut PgConnection,
+    id: WalletId,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE wallets w SET status = 'creating'
+         WHERE w.id = $1 AND w.status = 'pending'
+           AND (SELECT count(*) >= w.threshold AND count(*) = count(join_signature)
+                FROM wallet_signers WHERE wallet_id = w.id)",
+    )
+    .bind(id.0)
+    .execute(connection)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Finalize only a claimed wallet. A missing key records permanent failure.
+pub(crate) async fn finish_creation(
+    pool: &sqlx::PgPool,
+    id: WalletId,
+    public_key: Option<[u8; 33]>,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE wallets SET status = CASE WHEN $2::bytea IS NULL THEN 'failed' ELSE 'created' END,
+                            public_key = $2
+         WHERE id = $1 AND status = 'creating'",
+    )
+    .bind(id.0)
+    .bind(public_key)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
 }

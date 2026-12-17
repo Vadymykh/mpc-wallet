@@ -108,3 +108,29 @@ pub(super) async fn seed_request(
     }
     Ok(request)
 }
+
+/// Build a 2-of-3 manifest and valid join consents in canonical signer order.
+pub(super) fn creation_invitation() -> Result<(Manifest, Vec<protocol::workflow::Consent>)> {
+    use ed25519_dalek::SigningKey;
+    use protocol::workflow::{Consent, ConsentScope};
+
+    let mut keys = [1, 2, 3].map(|seed| SigningKey::from_bytes(&[seed; 32]));
+    keys.sort_by_key(|key| key.verifying_key().to_bytes());
+    let identities = keys
+        .iter()
+        .enumerate()
+        .map(|(index, key)| Identity {
+            signing: key.verifying_key().to_bytes(),
+            encryption: [index as u8 + 1; 32],
+        })
+        .collect();
+    let manifest = Manifest::derive(identities, 2, [1; 32])?;
+    let consents = keys
+        .iter()
+        .enumerate()
+        .map(|(index, key)| {
+            Consent::new(&manifest, ConsentScope::JoinWallet, index.try_into()?, key)
+        })
+        .collect::<Result<_>>()?;
+    Ok((manifest, consents))
+}

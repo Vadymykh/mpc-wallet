@@ -8,6 +8,7 @@ publish.workspace = true
 database-tests = []
 
 [dependencies]
+k256.workspace = true
 rand.workspace = true
 anyhow.workspace = true
 axum.workspace = true
@@ -22,4 +23,5 @@ async-trait.workspace = true
 sqlx.workspace = true
 
 [dev-dependencies]
+ed25519-dalek.workspace = true
 mockall.workspace = true
