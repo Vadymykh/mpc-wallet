@@ -333,7 +333,7 @@ function validateLabel(label: unknown): asserts label is string {
 /** Recheck signer membership and canonical wallet derivation when loading metadata. */
 function readDetails(identity: Identity, id: string, value: unknown): SavedWallet {
   const { config, publicKey, address, confirmed } = value as SavedWallet
-  const verified = readManifest(manifestFor(config), config.nonce, identity.publicKeys)
+  const verified = readManifest(manifestFor(config), identity.publicKeys)
   if (
     typeof confirmed !== 'boolean' ||
     verified.id !== id ||

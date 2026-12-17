@@ -2,7 +2,7 @@
 mod wallet_discovery;
 pub use wallet_discovery::WalletDiscovery;
 mod wallet_creation;
-pub use wallet_creation::WalletCreation;
+pub use wallet_creation::{CreationOutcome, WalletCreation};
 mod transaction_signing;
 pub use transaction_signing::TransactionSigning;
 mod transaction_history;

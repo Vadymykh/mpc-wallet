@@ -86,8 +86,8 @@ export function configure(
 }
 
 /** Re-derive the wallet ID and verify signer order and local membership. */
-export function readManifest(manifest: unknown, nonce: unknown, keys: Keys): Configuration {
-  const { version, wallet_id, threshold, signers } = manifest as Record<string, unknown>
+export function readManifest(manifest: unknown, keys: Keys): Configuration {
+  const { version, wallet_id, nonce, threshold, signers } = manifest as Record<string, unknown>
   if (
     version !== 1 ||
     !Array.isArray(signers) ||
@@ -111,8 +111,8 @@ export function readManifest(manifest: unknown, nonce: unknown, keys: Keys): Con
 
 /** Validate a coordinator snapshot before displaying wallet state. */
 export function snapshot(data: unknown, keys: Keys): Wallet {
-  const { nonce, manifest, joined, status } = data as Record<string, unknown>
-  const config = readManifest(manifest, nonce, keys)
+  const { manifest, joined, status } = data as Record<string, unknown>
+  const config = readManifest(manifest, keys)
   if (
     !Array.isArray(joined) ||
     new Set(joined).size !== joined.length ||
@@ -154,32 +154,27 @@ export async function verify(signer: Keys, signature: unknown, transcript: unkno
     throw new Error('Invalid signer signature.')
 }
 
-/** Serialize exactly the fields committed by the Rust manifest. */
-export function manifestFor({ members, id, threshold }: Configuration) {
+/** Encode the public configuration as a Rust manifest. */
+export function manifestFor({ members, id, nonce, threshold }: Configuration) {
   return {
     version: 1,
     wallet_id: Array.from(hexToBytes(id)),
+    nonce,
     threshold,
     signers: members.map(identity),
   }
 }
 
-/** The creation session is bound to the complete canonical manifest. */
-export function commitmentOf(manifest: ReturnType<typeof manifestFor>) {
-  return Array.from(keccak_256(encode(manifest)))
-}
-
 /** Consent always binds the entire manifest and the join scope. */
-export function joinTranscript(commitment: number[]) {
-  return ['mpc-wallet/v1/join-wallet', commitment, null]
+export function joinTranscript(id: number[]) {
+  return ['mpc-wallet/v1/join-wallet', id, null]
 }
 
 /** Sign consent to join the reviewed wallet and signal readiness on this connection. */
 export async function joinCommand(config: Configuration, keys: Keys, key: CryptoKey) {
-  const { members, nonce } = config
-  const wallet_index = members.findIndex((m) => enrollment(m) === enrollment(keys))
-  if (wallet_index < 0) throw new Error('Not a wallet participant.')
   const manifest = manifestFor(config)
-  const signature = await sign(key, joinTranscript(commitmentOf(manifest)))
-  return { JoinWallet: { nonce, manifest, consent: { wallet_index, signature } } }
+  const { members } = readManifest(manifest, keys)
+  const wallet_index = members.findIndex((m) => enrollment(m) === enrollment(keys))
+  const signature = await sign(key, joinTranscript(manifest.wallet_id))
+  return { JoinWallet: { manifest, consent: { wallet_index, signature } } }
 }

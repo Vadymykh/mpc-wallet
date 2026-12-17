@@ -50,11 +50,12 @@ impl Consent {
 impl ConsentScope<'_> {
     /// Bind the action to the wallet, retaining the v1 JSON null for membership.
     fn transcript(self, manifest: &Manifest) -> Result<Vec<u8>> {
-        let commitment = manifest.commitment()?;
+        manifest.validate()?;
+        let wallet_id = manifest.wallet_id;
         Ok(match self {
-            Self::JoinWallet => serde_json::to_vec(&("mpc-wallet/v1/join-wallet", commitment, ()))?,
+            Self::JoinWallet => serde_json::to_vec(&("mpc-wallet/v1/join-wallet", wallet_id, ()))?,
             Self::ApproveTransaction(request) => {
-                serde_json::to_vec(&("mpc-wallet/v1/approve-transaction", commitment, request))?
+                serde_json::to_vec(&("mpc-wallet/v1/approve-transaction", wallet_id, request))?
             }
         })
     }

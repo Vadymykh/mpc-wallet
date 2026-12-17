@@ -57,7 +57,7 @@ impl<'a> SessionContext<'a> {
         identity: &'a LocalIdentity,
     ) -> Result<Self> {
         let signers = purpose.signers(manifest)?;
-        let commitment = purpose.commitment(manifest)?;
+        let commitment = purpose.commitment(manifest.wallet_id)?;
         let session_index = identity.public().index_in(&signers)?;
         Ok(Self {
             manifest,

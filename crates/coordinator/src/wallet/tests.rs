@@ -1,15 +1,15 @@
 use super::*;
 use TransactionStatus::{Pending, Signing};
+use protocol::workflow::TransactionStatus;
 use protocol::{
-    Identity, Prehash, RequestId, VERSION,
+    Identity, Prehash, RequestId,
     workflow::{Consent, SigningRequest, TransactionState},
 };
-use protocol::{WalletId, workflow::TransactionStatus};
 
 /// Disconnecting retains approvals while removing readiness from every request.
 #[test]
 fn disconnect_requires_fresh_readiness() -> Result<()> {
-    let mut wallet = wallet_with_two_ready_requests(WalletId([1; 32]))?;
+    let mut wallet = wallet_with_two_ready_requests()?;
     let identity = wallet.manifest.signer(0)?.clone();
     let updates = wallet.disconnect(&identity);
     assert_eq!(updates.len(), 2);
@@ -26,7 +26,7 @@ fn disconnect_requires_fresh_readiness() -> Result<()> {
 /// A request without a ready quorum does not block the rest of the queue.
 #[test]
 fn skips_unready_request() -> Result<()> {
-    let mut wallet = wallet_with_two_ready_requests(WalletId([1; 32]))?;
+    let mut wallet = wallet_with_two_ready_requests()?;
     wallet.queue[0].disconnect(0);
     let attempt = wallet.next_attempt().expect("second request is ready");
     let Event::Transaction(TransactionState {
@@ -43,8 +43,9 @@ fn skips_unready_request() -> Result<()> {
 }
 
 /// Build a created wallet with two fully approved transactions in arrival order.
-pub(crate) fn wallet_with_two_ready_requests(wallet_id: WalletId) -> Result<Wallet> {
-    let manifest = test_manifest(wallet_id);
+pub(crate) fn wallet_with_two_ready_requests() -> Result<Wallet> {
+    let manifest = test_manifest()?;
+    let wallet_id = manifest.wallet_id;
     let queue = [2, 3]
         .into_iter()
         .map(|seed| {
@@ -67,7 +68,6 @@ pub(crate) fn wallet_with_two_ready_requests(wallet_id: WalletId) -> Result<Wall
         .collect::<Result<Vec<_>>>()?;
     Ok(Wallet {
         manifest,
-        nonce: [0; 32],
 
         status: WalletStatus::Created {
             public_key: hex::decode(
@@ -89,7 +89,7 @@ pub(crate) fn wallet_with_two_ready_requests(wallet_id: WalletId) -> Result<Wall
 /// A failed attempt keeps signed approvals but clears the entire ready quorum.
 #[test]
 fn failed_signing_requires_every_approver_to_be_ready_again() -> Result<()> {
-    let mut wallet = wallet_with_two_ready_requests(WalletId([1; 32]))?;
+    let mut wallet = wallet_with_two_ready_requests()?;
     let attempt = wallet.next_attempt().unwrap();
     wallet.start_attempt(attempt);
     wallet.finish_attempt(None);
@@ -111,9 +111,9 @@ fn failed_signing_requires_every_approver_to_be_ready_again() -> Result<()> {
 /// Rejoining restores readiness without changing membership or consent order.
 #[test]
 fn rejoin_preserves_first_consent_order() -> Result<()> {
-    let manifest = test_manifest(WalletId([1; 32]));
+    let manifest = test_manifest()?;
     let first = manifest.signer(1)?.clone();
-    let mut wallet = Wallet::new(manifest, [0; 32]);
+    let mut wallet = Wallet::new(manifest);
     let join = |wallet_index| Consent {
         wallet_index,
         signature: vec![],
@@ -135,7 +135,7 @@ fn rejoin_preserves_first_consent_order() -> Result<()> {
 }
 
 /// Two signers with RFC 8032 public test keys.
-fn test_manifest(wallet_id: WalletId) -> Manifest {
+fn test_manifest() -> Result<Manifest> {
     let keys = [
         "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
         "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
@@ -148,10 +148,5 @@ fn test_manifest(wallet_id: WalletId) -> Manifest {
             encryption: [wallet_index as u8; 32],
         })
         .collect();
-    Manifest {
-        version: VERSION,
-        wallet_id,
-        threshold: 2,
-        signers,
-    }
+    Manifest::derive(signers, 2, [0; 32])
 }

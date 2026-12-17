@@ -105,7 +105,7 @@ impl Session {
             }
         };
         let signers = purpose.signers(wallet)?;
-        let commitment = purpose.commitment(wallet)?;
+        let commitment = purpose.commitment(wallet.wallet_id)?;
         let participant_count = signers.len();
         span.record("session_id", hex::encode(commitment));
         info!(phase = %"Joining", "Phase started");

@@ -13,6 +13,7 @@ import { hexToBytes } from '@noble/hashes/utils.js'
 import {
   encode,
   manifestFor,
+  readManifest,
   sign,
   walletId,
   login,
@@ -67,7 +68,7 @@ export class Coordinator {
     const socket = (this.socket = new WebSocket(url))
     socket.binaryType = 'arraybuffer'
     let state: 'challenge' | 'sync' | 'ready' = 'challenge'
-    // Create carries no nonce. Retain the last validated pending snapshot to verify it.
+    // Check creation events against the last reviewed pending wallet.
     const pendingWallets = new Map<string, Wallet>()
     const created = new Map<
       string,
@@ -245,9 +246,9 @@ export class Coordinator {
   /** Submit and approve use the same signed command and acknowledgement. */
   private async authorize(config: Configuration, request: Request) {
     const manifest = manifestFor(config)
-    const index = config.members.findIndex((member) => enrollment(member) === enrollment(this.keys))
-    if (index < 0) throw new Error('Not a wallet participant.')
-    const signature = await sign(this.key, approvalTranscript(config, request))
+    const reviewed = readManifest(manifest, this.keys)
+    const index = reviewed.members.findIndex((member) => enrollment(member) === enrollment(this.keys))
+    const signature = await sign(this.key, approvalTranscript(reviewed, request))
     const command = {
       ApproveTransaction: {
         wallet_id: manifest.wallet_id,

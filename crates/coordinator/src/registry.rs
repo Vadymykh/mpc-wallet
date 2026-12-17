@@ -101,16 +101,11 @@ impl Registry {
                 let _ = online[&identity.signing].events.send(preview);
                 return Ok(());
             }
-            Command::JoinWallet {
-                manifest,
-                nonce,
-                consent,
-            } => {
+            Command::JoinWallet { manifest, consent } => {
                 ensure!(
                     manifest.signer(consent.wallet_index)? == identity,
                     "not a participant"
                 );
-                manifest.verify_derivation(nonce)?;
                 consent.verify(&manifest, ConsentScope::JoinWallet)?;
                 let wallet_id = manifest.wallet_id;
                 let online = self.online.read().await;
@@ -119,7 +114,7 @@ impl Registry {
                     .write()
                     .await
                     .entry(wallet_id)
-                    .or_insert_with(|| Arc::new(Mutex::new(Wallet::new(manifest, nonce))))
+                    .or_insert_with(|| Arc::new(Mutex::new(Wallet::new(manifest))))
                     .clone();
                 let mut wallet = wallet.lock_owned().await;
                 let event = wallet.join(consent);
@@ -260,8 +255,9 @@ mod tests {
     #[tokio::test]
     async fn aborting_the_active_attempt_releases_the_next_request() -> Result<()> {
         let registry = Registry::default();
-        let wallet_id = WalletId([1; 32]);
-        let wallet = Arc::new(Mutex::new(wallet_with_two_ready_requests(wallet_id)?));
+        let wallet = wallet_with_two_ready_requests()?;
+        let wallet_id = wallet.manifest().wallet_id;
+        let wallet = Arc::new(Mutex::new(wallet));
         registry
             .wallets
             .write()

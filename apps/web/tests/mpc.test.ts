@@ -3,6 +3,7 @@ import test from 'node:test'
 import { createPrivateKey } from 'node:crypto'
 import { restoreKeys } from '../src/scripts/keys.ts'
 import { configure, joinCommand, sign } from '../src/wallet/protocol.ts'
+import { approvalTranscript, signingSession } from '../src/wallet/transactions.ts'
 import { authenticateCreation, verifyCreation } from '../src/mpc/creation.ts'
 import { SessionEnvelopes } from '../src/mpc/envelope.ts'
 import { open, seal } from '../src/mpc/hpke.ts'
@@ -29,7 +30,7 @@ async function identity(seed: number) {
 }
 const alice = await identity(1)
 const bob = await identity(2)
-const config = configure([alice.publicKeys, bob.publicKeys], 2, fixture.nonce)
+const config = configure([alice.publicKeys, bob.publicKeys], 2, fixture.authentication.manifest.nonce)
 const event = [fixture.authentication.manifest, fixture.consents]
 const sender = await verifyCreation(config, alice.publicKeys, event)
 const receiver = await verifyCreation(config, bob.publicKeys, event)
@@ -40,6 +41,7 @@ test('Rust consents authorize exactly one entry per signer regardless of order',
   const manifest = fixture.authentication.manifest
   const session = await verifyCreation(config, alice.publicKeys, [manifest, [b, a]])
   const command = await joinCommand(config, alice.publicKeys, alice.signing)
+  assert.deepEqual(session.commitment, manifest.wallet_id)
   assert.deepEqual(command.JoinWallet.consent, a)
   assert.deepEqual(
     await authenticateCreation(session, alice.signing, fixture.challenge),
@@ -57,6 +59,28 @@ test('Rust consents authorize exactly one entry per signer regardless of order',
   }
   await assert.rejects(verifyCreation({ ...config, threshold: 3 }, alice.publicKeys, event))
   await assert.rejects(verifyCreation(config, (await identity(3)).publicKeys, event))
+})
+
+test('approval signatures and signing sessions match Rust wallet ID transcripts', async () => {
+  const request = { id: Array(32).fill(1), digest: Array(32).fill(2), json: '{}' }
+  const signature = await sign(alice.signing, approvalTranscript(config, request))
+  const context = {
+    nonce: Array(32).fill(3),
+    wallet_indices: [1, 0],
+    public_key: Array(33).fill(2),
+    digest: request.digest,
+  }
+  const session = signingSession(config, context, sender.index)
+  // Generated with Rust Consent::new and SigningContext::commitment for the fixture wallet.
+  assert.equal(
+    Buffer.from(signature).toString('hex'),
+    'd524c74a074a24abd8096a1a35faef8540bfaaa687eb2397bbac9b89a6dcaf91' +
+      '12924e994b3686366e5c072892774921d67ede5b95d725750fe2cff3aa1c3a00',
+  )
+  assert.equal(
+    Buffer.from(session.commitment).toString('hex'),
+    '689eab0a0fb45e4177bc5c61e50b110a861a97d4fa9a35da1016d5a817a1c5a6',
+  )
 })
 
 test('TypeScript matches Rust envelope signatures, decrypts Rust HPKE and spans phases', async () => {

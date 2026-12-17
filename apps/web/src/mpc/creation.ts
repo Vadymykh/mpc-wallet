@@ -1,6 +1,5 @@
 import {
   bytes,
-  commitmentOf,
   enrollment,
   joinTranscript,
   manifestFor,
@@ -15,14 +14,14 @@ import {
 export async function verifyCreation(reviewed: Configuration, keys: Keys, event: unknown) {
   if (!Array.isArray(event) || event.length !== 2) throw new Error('Invalid creation event.')
   const [wire, consents] = event
-  const config = readManifest(wire, reviewed.nonce, keys)
+  const config = readManifest(wire, keys)
   const manifest = manifestFor(reviewed)
   if (JSON.stringify(manifestFor(config)) !== JSON.stringify(manifest))
     throw new Error('Unapproved creation manifest.')
   const { members } = config
   if (!Array.isArray(consents) || consents.length !== members.length)
     throw new Error('Missing or extra consent.')
-  const commitment = commitmentOf(manifest)
+  const commitment = manifest.wallet_id
   const transcript = joinTranscript(commitment)
   const seen = new Set<number>()
   for (const consent of consents) {

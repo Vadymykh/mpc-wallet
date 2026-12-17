@@ -18,7 +18,7 @@ pub(super) struct Review {
 impl Review {
     /// Verify the manifest before making a snapshot available for review.
     pub(super) fn record_wallet(&mut self, wallet: WalletState) -> Result<&WalletState> {
-        wallet.manifest.verify_derivation(wallet.nonce)?;
+        wallet.manifest.validate()?;
         Ok(self
             .wallets
             .entry(wallet.manifest.wallet_id)

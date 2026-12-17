@@ -73,7 +73,6 @@ function prepare() {
   const created = snapshot(
     {
       manifest,
-      nonce: config.nonce,
       joined: [0, 1],
       status: { Created: { public_key: Array.from(hexToBytes(publicKey)) } },
     },

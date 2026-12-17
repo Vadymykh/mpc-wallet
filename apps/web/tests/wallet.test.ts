@@ -33,11 +33,13 @@ test('a preview must match the derived wallet ID and canonical signer order', as
   assert.ok(publicKeys && signing)
   const config = configure([samples[0], publicKeys], 2)
   const {
-    JoinWallet: { manifest, nonce },
+    JoinWallet: { manifest },
   } = await joinCommand(config, publicKeys, signing)
-  const preview = { manifest, nonce, status: 'Pending', joined: [] }
+  const preview = { manifest, status: 'Pending', joined: [] }
   assert.equal(snapshot(preview, publicKeys).id, config.id)
-  assert.throws(() => snapshot({ ...preview, nonce: nonce.map((n) => n ^ 1) }, publicKeys))
+  const tampered = { ...manifest, nonce: manifest.nonce.map((n) => n ^ 1) }
+  assert.throws(() => snapshot({ ...preview, manifest: tampered }, publicKeys))
+  await assert.rejects(joinCommand({ ...config, nonce: tampered.nonce }, publicKeys, signing))
   assert.throws(() => snapshot(preview, samples[1]))
   manifest.signers.reverse()
   assert.throws(() => snapshot(preview, publicKeys))

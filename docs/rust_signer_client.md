@@ -16,6 +16,6 @@ The client encrypts identity and share files with `XChaCha20-Poly1305` using key
 
 See the [CLI walkthrough](../README.md) for enrollment, joining and signing. The client responds to a random connection challenge using Ed25519. It synchronizes only explicitly joined wallets and keeps readiness local to that connection.
 
-Joining signs the reviewed manifest commitment. Approving signs the same commitment plus the request ID, digest and exact JSON string. Before starting an MPC attempt the client verifies the selected participants’ signed approvals against the locally authorized inputs. The encrypted share provides the signing public key and original manifest.
+Joining signs the validated wallet ID. Approving signs the same ID plus the request ID, digest and exact JSON string. Before starting an MPC attempt the client verifies the selected participants’ signed approvals against the locally authorized inputs. The encrypted share provides the signing public key and original manifest.
 
 Each signing attempt reserves a fresh nonce in a local `<wallet-id>.<nonce>.sign` file. Keep these files to prevent reuse. The result contains 32-byte r, 32-byte low-s and one recovery parity byte.

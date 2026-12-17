@@ -7,23 +7,13 @@ use protocol::{WalletId, workflow::TransactionState};
 #[cfg_attr(test, mockall::automock)]
 #[async_trait]
 pub trait TransactionHistory: Send + Sync {
-    /// Read a page of completed transactions, newest first.
-    async fn get_signed_transactions(
-        &self,
-        wallet_id: WalletId,
-        offset: u32,
-        limit: u32,
-    ) -> Result<Vec<TransactionState>>;
+    /// Load pending and signed transactions in each wallet’s queue order, omitting connection readiness.
+    async fn get_transactions(&self, wallet_ids: &[WalletId]) -> Result<Vec<TransactionState>>;
 }
 
 #[async_trait]
 impl TransactionHistory for PostgresDatabase {
-    async fn get_signed_transactions(
-        &self,
-        _wallet_id: WalletId,
-        _offset: u32,
-        _limit: u32,
-    ) -> Result<Vec<TransactionState>> {
+    async fn get_transactions(&self, _wallet_ids: &[WalletId]) -> Result<Vec<TransactionState>> {
         todo!()
     }
 }

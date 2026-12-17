@@ -155,9 +155,7 @@ mod round_bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        Manifest, Prehash, SessionAuthentication, SessionPurpose, SigningContext, VERSION, WalletId,
-    };
+    use crate::{Manifest, Prehash, SessionAuthentication, SessionPurpose, SigningContext};
 
     #[test]
     /// Reject private destinations missing either the recipient or the HPKE encapsulated key.
@@ -173,20 +171,17 @@ mod tests {
     /// Changing the digest or participant order invalidates the challenge response.
     #[test]
     fn session_authentication_binds_digest_and_ordered_subset() -> Result<()> {
-        let keys = [1, 2, 3].map(|wallet_index| SigningKey::from_bytes(&[wallet_index; 32]));
-        let manifest = Manifest {
-            version: VERSION,
-            wallet_id: WalletId([4; 32]),
-            threshold: 2,
-            signers: keys
-                .iter()
-                .enumerate()
-                .map(|(wallet_index, key)| Identity {
-                    signing: key.verifying_key().to_bytes(),
-                    encryption: [wallet_index as u8; 32],
-                })
-                .collect(),
-        };
+        let mut keys = [1, 2, 3].map(|wallet_index| SigningKey::from_bytes(&[wallet_index; 32]));
+        keys.sort_by_key(|key| key.verifying_key().to_bytes());
+        let signers = keys
+            .iter()
+            .enumerate()
+            .map(|(wallet_index, key)| Identity {
+                signing: key.verifying_key().to_bytes(),
+                encryption: [wallet_index as u8; 32],
+            })
+            .collect();
+        let manifest = Manifest::derive(signers, 2, [4; 32])?;
         let mut signing = SigningContext {
             nonce: [5; 32],
             wallet_indices: vec![2, 0],
@@ -210,7 +205,7 @@ mod tests {
             [manifest.signers[2].clone(), manifest.signers[0].clone()]
         );
         let commitment = authentication.verify(challenge)?;
-        assert_eq!(commitment, signing.commitment(&manifest)?);
+        assert_eq!(commitment, signing.commitment(manifest.wallet_id)?);
         let envelope = Envelope::new(commitment, 0, 1, Payload::AuxiliaryComplete, &keys[2])?;
         envelope.verify(&signers, commitment)?;
         assert!(envelope.verify(&manifest.signers, commitment).is_err());

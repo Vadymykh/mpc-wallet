@@ -15,8 +15,6 @@ use transaction::QueuedTransaction;
 pub(super) struct Wallet {
     /// Immutable configuration and signer order.
     manifest: Manifest,
-    /// Wallet derivation nonce.
-    nonce: [u8; 32],
     /// Current creation phase.
     status: WalletStatus,
     /// Creation approvals retained across reconnects.
@@ -53,10 +51,9 @@ pub(super) enum AttemptResult {
 
 impl Wallet {
     /// Start with an empty membership list, even for signers in the manifest.
-    pub(super) fn new(manifest: Manifest, nonce: [u8; 32]) -> Self {
+    pub(super) fn new(manifest: Manifest) -> Self {
         Self {
             manifest,
-            nonce,
             status: WalletStatus::Pending,
             creation_consents: vec![],
             ready_members: HashSet::new(),
@@ -101,7 +98,6 @@ impl Wallet {
     fn snapshot(&self) -> WalletState {
         WalletState {
             manifest: self.manifest.clone(),
-            nonce: self.nonce,
             joined: self.joined_indices().collect(),
             status: self.status.clone(),
         }

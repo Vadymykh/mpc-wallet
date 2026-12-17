@@ -11,8 +11,6 @@ pub enum Command {
     InspectWallet(WalletId),
     /// Initialize or explicitly join the exact reviewed wallet.
     JoinWallet {
-        /// Public uniqueness input.
-        nonce: [u8; 32],
         /// Canonical configuration.
         manifest: Manifest,
         /// Signed consent to join. Sending this command signals readiness for creation.
@@ -48,8 +46,6 @@ pub enum WalletStatus {
 /// Wallet state available to all listed signers, including those previewing before joining.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WalletState {
-    /// Wallet derivation nonce.
-    pub nonce: [u8; 32],
     /// Immutable wallet configuration, including the signer order.
     pub manifest: Manifest,
     /// Indices into `manifest.signers` of signers who consented to join this wallet.
@@ -129,29 +125,8 @@ impl SigningRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Identity;
+    use crate::manifest::test_identity;
     use ed25519_dalek::SigningKey;
-
-    /// Generate deterministic public fixtures without any production keys.
-    fn identity(seed: u8) -> Identity {
-        Identity {
-            signing: SigningKey::from_bytes(&[seed; 32])
-                .verifying_key()
-                .to_bytes(),
-            encryption: [seed; 32],
-        }
-    }
-
-    /// Roster order is irrelevant, while a new nonce creates an independent wallet.
-    #[test]
-    fn wallet_namespace() -> Result<()> {
-        let a = Manifest::derive(vec![identity(1), identity(2)], 2, [0; 32])?;
-        let b = Manifest::derive(vec![identity(2), identity(1)], 2, [0; 32])?;
-        let c = Manifest::derive(a.signers.clone(), 2, [1; 32])?;
-        assert_eq!(a, b);
-        assert_ne!(a.wallet_id, c.wallet_id);
-        Ok(())
-    }
 
     /// Version 1 approvals sign the request fields in this exact order and encoding.
     #[test]
@@ -173,12 +148,12 @@ mod tests {
     #[test]
     fn scoped_signatures() -> Result<()> {
         let key = SigningKey::from_bytes(&[1; 32]);
-        let login = Login::new(identity(1), [4; 32], &key)?;
+        let login = Login::new(test_identity(1), [4; 32], &key)?;
         login.verify([4; 32])?;
         assert!(login.verify([5; 32]).is_err());
-        let manifest = Manifest::derive(vec![identity(1), identity(2)], 2, [0; 32])?;
+        let manifest = Manifest::derive(vec![test_identity(1), test_identity(2)], 2, [0; 32])?;
         let other = Manifest::derive(manifest.signers.clone(), 2, [1; 32])?;
-        let wallet_index = identity(1).index_in(&manifest.signers)?;
+        let wallet_index = test_identity(1).index_in(&manifest.signers)?;
         let request = SigningRequest {
             id: RequestId([1; 32]),
             digest: Prehash([2; 32]),
@@ -186,6 +161,14 @@ mod tests {
         };
         let membership = Consent::new(&manifest, ConsentScope::JoinWallet, wallet_index, &key)?;
         membership.verify(&manifest, ConsentScope::JoinWallet)?;
+        let mut tampered = manifest.clone();
+        tampered.nonce[0] ^= 1;
+        assert!(
+            membership
+                .verify(&tampered, ConsentScope::JoinWallet)
+                .is_err()
+        );
+        assert!(Consent::new(&tampered, ConsentScope::JoinWallet, wallet_index, &key).is_err());
         assert!(
             membership
                 .verify(&manifest, ConsentScope::ApproveTransaction(&request))

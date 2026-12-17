@@ -2,7 +2,6 @@ import { keccak_256 } from '@noble/hashes/sha3.js'
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import {
   bytes,
-  commitmentOf,
   encode,
   manifestFor,
   verify,
@@ -51,7 +50,7 @@ export type Transaction = {
 
 /** Bind each approval to the entire wallet and immutable request. */
 export function approvalTranscript(config: Configuration, request: Request) {
-  return ['mpc-wallet/v1/approve-transaction', commitmentOf(manifestFor(config)), request]
+  return ['mpc-wallet/v1/approve-transaction', Array.from(hexToBytes(config.id)), request]
 }
 
 /** Validate all approvals and signing inputs before presenting or acting on a snapshot. */
@@ -137,7 +136,7 @@ export function signingSession(
   const index = context.wallet_indices.indexOf(local)
   if (index < 0) throw new Error('Not selected for signing.')
   const commitment = keccak_256(
-    encode(['mpc-wallet/v1/signing-session', commitmentOf(manifest), context]),
+    encode(['mpc-wallet/v1/signing-session', manifest.wallet_id, context]),
   )
   return {
     manifest,

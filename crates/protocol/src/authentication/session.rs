@@ -27,7 +27,8 @@ impl SessionAuthentication {
         challenge: [u8; 32],
         key: &SigningKey,
     ) -> Result<Self> {
-        let commitment = purpose.commitment(&manifest)?;
+        manifest.validate()?;
+        let commitment = purpose.commitment(manifest.wallet_id)?;
         let signature = key
             .sign(&Self::transcript(commitment, session_index, challenge)?)
             .to_vec();
@@ -42,7 +43,7 @@ impl SessionAuthentication {
     /// Return the authenticated commitment for session lookup.
     pub fn verify(&self, challenge: [u8; 32]) -> Result<[u8; 32]> {
         let signers = self.purpose.signers(&self.manifest)?;
-        let commitment = self.purpose.commitment(&self.manifest)?;
+        let commitment = self.purpose.commitment(self.manifest.wallet_id)?;
         verify(
             signers
                 .get(usize::from(self.session_index))

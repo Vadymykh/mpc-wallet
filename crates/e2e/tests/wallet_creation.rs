@@ -55,13 +55,12 @@ async fn manual_membership() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let clients = Clients::new(temp.path())?;
     let url = common::coordinator_url().await?;
-    let nonce = rand::random();
-    let wallet = clients.manifest(nonce)?;
+    let wallet = clients.manifest()?;
     let mut alice = Client::connect(&url, &clients.alice.identity).await?;
     let mut bob = Client::connect(&url, &clients.bob.identity).await?;
     assert!(matches!(alice.next().await?, Event::Synced));
     assert!(matches!(bob.next().await?, Event::Synced));
-    alice.join_wallet(wallet.clone(), nonce).await?;
+    alice.join_wallet(wallet.clone()).await?;
     assert!(
         matches!(alice.next().await?, Event::WalletUpdated(wallet_state) if wallet_state.joined.len() == 1)
     );
@@ -69,11 +68,11 @@ async fn manual_membership() -> Result<()> {
     assert!(
         matches!(bob.next().await?, Event::Preview(wallet_state) if wallet_state.manifest == wallet)
     );
-    alice.join_wallet(wallet.clone(), nonce).await?;
+    alice.join_wallet(wallet.clone()).await?;
     assert!(
         matches!(alice.next().await?, Event::WalletUpdated(wallet_state) if wallet_state.joined.len() == 1)
     );
-    bob.join_wallet(wallet.clone(), nonce).await?;
+    bob.join_wallet(wallet.clone()).await?;
     assert!(
         matches!(bob.next().await?, Event::WalletUpdated(wallet_state) if wallet_state.joined.len() == 2)
     );

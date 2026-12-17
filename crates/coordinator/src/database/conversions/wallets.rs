@@ -30,14 +30,14 @@ pub(in crate::database) fn assemble_wallet(
 
     let manifest = Manifest {
         version: wallet.protocol_version.try_into()?,
+        nonce: wallet.nonce,
         wallet_id: WalletId(wallet.id),
         threshold: wallet.threshold.try_into()?,
         signers,
     };
-    manifest.verify_derivation(wallet.nonce)?;
+    manifest.validate()?;
 
     Ok(WalletState {
-        nonce: wallet.nonce,
         manifest,
         joined: joins.into_iter().map(|(_, index)| index).collect(),
         status: WalletStatus::try_from(&wallet)?,

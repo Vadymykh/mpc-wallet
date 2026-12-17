@@ -59,14 +59,12 @@ impl<'a> Client<'a> {
     }
 
     /// Initialize or join after verifying all signers, threshold and nonce.
-    pub async fn join_wallet(&mut self, manifest: Manifest, nonce: [u8; 32]) -> Result<()> {
-        manifest.verify_derivation(nonce)?;
+    pub async fn join_wallet(&mut self, manifest: Manifest) -> Result<()> {
         let consent = self.sign_consent(&manifest, ConsentScope::JoinWallet)?;
         socket::write(
             &mut self.writer,
             &Command::JoinWallet {
                 manifest: manifest.clone(),
-                nonce,
                 consent,
             },
         )
@@ -83,7 +81,6 @@ impl<'a> Client<'a> {
         request: SigningRequest,
     ) -> Result<()> {
         request.validate()?;
-        manifest.validate()?;
         let consent = self.sign_consent(&manifest, ConsentScope::ApproveTransaction(&request))?;
         let wallet_id = manifest.wallet_id;
         socket::write(

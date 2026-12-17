@@ -1,6 +1,6 @@
 //! Resolve the participants and commitment for an MPC session.
 
-use crate::{Identity, Manifest, SigningContext};
+use crate::{Identity, Manifest, SigningContext, WalletId};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -26,10 +26,10 @@ impl SessionPurpose {
     }
 
     /// Bind relay traffic to the wallet and any specific signing attempt.
-    pub fn commitment(&self, manifest: &Manifest) -> Result<[u8; 32]> {
+    pub fn commitment(&self, wallet_id: WalletId) -> Result<[u8; 32]> {
         match self {
-            Self::Creation => manifest.commitment(),
-            Self::Signing(signing) => signing.commitment(manifest),
+            Self::Creation => Ok(wallet_id.0),
+            Self::Signing(signing) => signing.commitment(wallet_id),
         }
     }
 }

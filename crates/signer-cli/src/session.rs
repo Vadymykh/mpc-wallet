@@ -60,9 +60,9 @@ async fn handle_command(review: &Review, client: &mut Client<'_>, line: &str) ->
             println!(
                 "Wallet {} nonce {}",
                 hex::encode(manifest.wallet_id.0),
-                hex::encode(nonce)
+                hex::encode(manifest.nonce)
             );
-            client.join_wallet(manifest, nonce).await
+            client.join_wallet(manifest).await
         }
         ["inspect", wallet_id] => {
             client
@@ -71,9 +71,7 @@ async fn handle_command(review: &Review, client: &mut Client<'_>, line: &str) ->
         }
         ["join", wallet_id] => {
             let wallet_state = review.wallet(WalletId(decode_hex_32(wallet_id)?))?;
-            client
-                .join_wallet(wallet_state.manifest.clone(), wallet_state.nonce)
-                .await
+            client.join_wallet(wallet_state.manifest.clone()).await
         }
         ["prepare", wallet_id, digest, file] => {
             let manifest = review
@@ -169,7 +167,7 @@ fn show_wallet(wallet_state: &WalletState) -> Result<()> {
         },
         manifest.threshold,
         wallet_state.joined,
-        hex::encode(wallet_state.nonce)
+        hex::encode(manifest.nonce)
     );
     for (wallet_index, signer) in manifest.signers.iter().enumerate() {
         println!("{wallet_index} {}", serde_json::to_string(signer)?);

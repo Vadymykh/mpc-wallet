@@ -16,15 +16,15 @@ pub(super) async fn seed_wallet(pool: &PgPool, sequence: u8, joined: &[u16]) -> 
             encryption: [signing[0]; 32],
         }
     });
-    let nonce = [sequence; 32];
-    let manifest = Manifest::derive(signers.to_vec(), 2, nonce)?;
+
+    let manifest = Manifest::derive(signers.to_vec(), 2, [sequence; 32])?;
     sqlx::query(
         "INSERT INTO wallets (id, protocol_version, nonce, threshold, created_at)
          VALUES ($1, $2, $3, 2, to_timestamp($4))",
     )
     .bind(manifest.wallet_id.0)
     .bind(i16::from(manifest.version))
-    .bind(nonce)
+    .bind(manifest.nonce)
     .bind(f64::from(sequence))
     .execute(pool)
     .await?;

@@ -86,7 +86,7 @@ mod tests {
             .await?
             .expect("invitation");
         assert_eq!(preview.manifest, invitation);
-        assert_eq!(preview.nonce, [1; 32]);
+        assert_eq!(preview.manifest.nonce, [1; 32]);
         assert_eq!(preview.joined, [1]);
         assert_eq!(preview.status, WalletStatus::Pending);
 

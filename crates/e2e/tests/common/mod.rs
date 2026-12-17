@@ -48,23 +48,22 @@ impl Clients {
 
     /// Run all three participants concurrently and retain their individual results.
     pub async fn create_wallet(&self, url: &str) -> Result<(Manifest, [PublicWallet; 3])> {
-        let nonce = rand::random();
-        let manifest = self.manifest(nonce)?;
+        let manifest = self.manifest()?;
         let (alice, bob, carol) = tokio::try_join!(
-            self.alice.create_wallet(url, &manifest, nonce),
-            self.bob.create_wallet(url, &manifest, nonce),
-            self.carol.create_wallet(url, &manifest, nonce)
+            self.alice.create_wallet(url, &manifest),
+            self.bob.create_wallet(url, &manifest),
+            self.carol.create_wallet(url, &manifest)
         )?;
         Ok((manifest, [alice, bob, carol]))
     }
 
     /// Derive the same canonical manifest for all three clients.
-    pub fn manifest(&self, nonce: [u8; 32]) -> Result<Manifest> {
+    pub fn manifest(&self) -> Result<Manifest> {
         let signers = [&self.alice, &self.bob, &self.carol]
             .into_iter()
             .map(|signer| signer.identity.public())
             .collect();
-        Manifest::derive(signers, 2, nonce)
+        Manifest::derive(signers, 2, rand::random())
     }
 }
 
@@ -81,15 +80,10 @@ impl TestSigner {
     }
 
     /// Join explicitly and wait for both local creation and coordinator confirmation.
-    async fn create_wallet(
-        &self,
-        url: &str,
-        manifest: &Manifest,
-        nonce: [u8; 32],
-    ) -> Result<PublicWallet> {
+    async fn create_wallet(&self, url: &str, manifest: &Manifest) -> Result<PublicWallet> {
         let mut client = Client::connect(url, &self.identity).await?;
         assert!(matches!(client.next().await?, Event::Synced));
-        client.join_wallet(manifest.clone(), nonce).await?;
+        client.join_wallet(manifest.clone()).await?;
         let mut result = None;
         loop {
             match client.next().await? {
@@ -105,7 +99,7 @@ impl TestSigner {
                             .await?,
                     );
                     // A fresh local authorization still cannot reuse the reserved wallet ID.
-                    client.join_wallet(manifest.clone(), nonce).await?;
+                    client.join_wallet(manifest.clone()).await?;
                     let error = client
                         .create_wallet(manifest, &creation_consents, &self.directory, self.password)
                         .await

@@ -1,7 +1,7 @@
 //! Defines the public signing context and maps wallet indices to signing positions.
 //! Verifies signatures, recovers Ethereum parity, and derives wallet addresses.
 
-use crate::{Identity, Manifest, Prehash};
+use crate::{Identity, Manifest, Prehash, WalletId};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Keccak256};
@@ -42,10 +42,10 @@ impl SigningContext {
     }
 
     /// Bind the wallet, participant order, nonce, public key, and digest to one signing attempt.
-    pub fn commitment(&self, manifest: &Manifest) -> Result<[u8; 32]> {
+    pub fn commitment(&self, wallet_id: WalletId) -> Result<[u8; 32]> {
         Ok(Keccak256::digest(serde_json::to_vec(&(
             "mpc-wallet/v1/signing-session",
-            manifest.commitment()?,
+            wallet_id,
             self,
         ))?)
         .into())
