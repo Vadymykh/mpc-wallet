@@ -1,6 +1,7 @@
 //! In-memory coordinator for wallet creation and signing.
 
 mod connection;
+pub mod database;
 mod registry;
 mod session;
 mod wallet;

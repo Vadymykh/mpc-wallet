@@ -129,3 +129,19 @@ issued by a CA in the signer's system trust store.
 ```sh
 cargo test --locked -p e2e
 ```
+
+## Run coordinator database tests
+
+The default test suite runs without PostgreSQL. From the repository root,
+run the following commands to use disposable PostgreSQL for the database tests.
+The inline `DATABASE_URL` overrides your development settings for this command only.
+SQLx creates a separate database for each test and applies the coordinator migrations.
+
+```sh
+docker compose -f compose.test.yaml up -d --wait
+DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres \
+  cargo test --locked -p coordinator --features database-tests database::
+docker compose -f compose.test.yaml down
+```
+
+Stopping the service discards all test data.
