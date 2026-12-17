@@ -35,7 +35,6 @@ pub(in crate::database) fn assemble_wallet(
         threshold: wallet.threshold.try_into()?,
         signers,
     };
-    manifest.validate()?;
 
     Ok(WalletState {
         manifest,

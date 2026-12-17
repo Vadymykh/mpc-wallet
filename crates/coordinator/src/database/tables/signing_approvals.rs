@@ -1,4 +1,5 @@
 //! Ordered consents for each signing request.
+use protocol::{RequestId, WalletId, workflow::Consent};
 use sqlx::PgConnection;
 
 /// Recorded approval of a wallet-scoped request.
@@ -28,4 +29,26 @@ pub(crate) async fn list(
     .bind(wallet_ids)
     .fetch_all(connection)
     .await
+}
+
+/// Append a first approval while the caller holds the request lock.
+pub(crate) async fn record(
+    connection: &mut PgConnection,
+    wallet_id: WalletId,
+    request_id: RequestId,
+    consent: &Consent,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO signing_approvals (wallet_id, request_id, signer_index, signature, approval_order)
+         SELECT $1, $2, $3, $4, count(*)
+         FROM signing_approvals WHERE wallet_id = $1 AND request_id = $2
+         HAVING count(*) FILTER (WHERE signer_index = $3) = 0",
+    )
+    .bind(wallet_id.0)
+    .bind(request_id.0)
+    .bind(i16::try_from(consent.wallet_index)?)
+    .bind(&consent.signature)
+    .execute(connection)
+    .await?;
+    Ok(())
 }

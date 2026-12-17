@@ -1,4 +1,6 @@
 //! PostgreSQL persistence for coordinator workflows.
+//! Callers validate domain inputs and verify signatures before writing.
+//! Reads decode stored values without repeating protocol validation.
 mod conversions;
 mod operations;
 mod tables;

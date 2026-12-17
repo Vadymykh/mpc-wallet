@@ -5,10 +5,7 @@ use crate::database::{
 };
 use anyhow::{Result, ensure};
 use async_trait::async_trait;
-use protocol::{
-    Manifest, WalletId,
-    workflow::{Consent, ConsentScope},
-};
+use protocol::{Manifest, WalletId, workflow::Consent};
 
 /// Terminal result of a claimed wallet creation attempt.
 pub enum CreationOutcome {
@@ -21,7 +18,7 @@ pub enum CreationOutcome {
     Failed,
 }
 
-/// Database operations for wallet creation.
+/// Persist caller-validated manifests, join consents and creation outcomes.
 #[cfg_attr(test, mockall::automock)]
 #[async_trait]
 pub trait WalletCreation: Send + Sync {
@@ -42,7 +39,6 @@ pub trait WalletCreation: Send + Sync {
 #[async_trait]
 impl WalletCreation for PostgresDatabase {
     async fn join_wallet(&self, manifest: &Manifest, consent: &Consent) -> Result<()> {
-        consent.verify(manifest, ConsentScope::JoinWallet)?;
         let mut transaction = self.pool.begin().await?;
         if wallets::initialize_or_lock(&mut transaction, manifest).await? {
             wallet_signers::insert_roster(&mut transaction, manifest).await?;
@@ -69,10 +65,7 @@ impl WalletCreation for PostgresDatabase {
         outcome: CreationOutcome,
     ) -> Result<()> {
         let public_key = match outcome {
-            CreationOutcome::Created { public_key } => {
-                k256::PublicKey::from_sec1_bytes(&public_key)?;
-                Some(public_key)
-            }
+            CreationOutcome::Created { public_key } => Some(public_key),
             CreationOutcome::Failed => None,
         };
         ensure!(
@@ -95,15 +88,10 @@ mod tests {
 
     /// Concurrent first joins share one roster and retries preserve membership order.
     #[sqlx::test]
-    async fn join_wallet_records_each_verified_signer_once(pool: PgPool) -> Result<()> {
+    async fn join_wallet_records_each_signer_once(pool: PgPool) -> Result<()> {
         let database = PostgresDatabase { pool };
         let (manifest, consents) = creation_invitation()?;
         let id = manifest.wallet_id;
-        let mut invalid = consents[0].clone();
-        invalid.signature[0] ^= 1;
-        assert!(database.join_wallet(&manifest, &invalid).await.is_err());
-        assert!(database.get_wallet(id).await?.is_none());
-
         tokio::try_join!(
             database.join_wallet(&manifest, &consents[0]),
             database.join_wallet(&manifest, &consents[2]),
@@ -143,7 +131,7 @@ mod tests {
         assert_eq!(claimed.len(), 3);
         for (consent, index) in claimed.iter().zip([2, 0, 1]) {
             assert_eq!(consent.wallet_index, index);
-            consent.verify(&manifest, ConsentScope::JoinWallet)?;
+            assert_eq!(consent.signature, consents[usize::from(index)].signature);
         }
         assert_eq!(
             database.get_wallet(id).await?.unwrap().status,
@@ -158,10 +146,7 @@ mod tests {
         let successful = seed_wallet(&pool, 1, &[0, 1]).await?.wallet_id;
         let failed = seed_wallet(&pool, 2, &[1, 0]).await?.wallet_id;
         let database = PostgresDatabase { pool };
-        let key: [u8; 33] =
-            hex::decode("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")?
-                .try_into()
-                .unwrap();
+        let key = [2; 33];
         let created = || CreationOutcome::Created { public_key: key };
         assert!(
             database
@@ -170,15 +155,6 @@ mod tests {
                 .is_err()
         );
         database.start_wallet_creation(successful).await?;
-        let invalid = CreationOutcome::Created {
-            public_key: [0; 33],
-        };
-        assert!(
-            database
-                .finish_wallet_creation(successful, invalid)
-                .await
-                .is_err()
-        );
         database
             .finish_wallet_creation(successful, created())
             .await?;

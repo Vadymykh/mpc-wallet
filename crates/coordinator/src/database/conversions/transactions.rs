@@ -30,7 +30,6 @@ pub(in crate::database) fn assemble_transactions(
             digest: Prehash(row.digest),
             json: row.payload,
         };
-        request.validate()?;
         transactions.push(TransactionState {
             wallet_id: WalletId(row.wallet_id),
             request,
