@@ -1,4 +1,5 @@
 //! Assemble wallet snapshots from configuration and ordered roster reads.
+use super::SNAPSHOT;
 use crate::database::{
     PostgresDatabase,
     conversions::wallets::assemble_wallet,
@@ -8,9 +9,6 @@ use anyhow::Result;
 use async_trait::async_trait;
 use protocol::{Identity, WalletId, workflow::WalletState};
 use std::collections::HashMap;
-
-/// Keep configuration and membership consistent across both reads.
-const SNAPSHOT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 
 /// Database operations for wallet discovery.
 #[cfg_attr(test, mockall::automock)]

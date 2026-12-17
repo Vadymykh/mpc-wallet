@@ -1,6 +1,6 @@
 //! Shared fixtures for PostgreSQL operation tests.
 use anyhow::Result;
-use protocol::{Identity, Manifest};
+use protocol::{Identity, Manifest, Prehash, RequestId, WalletId, workflow::SigningRequest};
 use sqlx::PgPool;
 
 /// Seed two public test identities and record membership in the supplied order.
@@ -66,4 +66,45 @@ pub(super) async fn seed_completed_wallet(
         .execute(pool)
         .await?;
     Ok(manifest)
+}
+
+/// Queue a request with ordered fixture approvals and an optional final signature.
+pub(super) async fn seed_request(
+    pool: &PgPool,
+    wallet: WalletId,
+    id: u8,
+    approvers: &[i16],
+    signature: Option<[u8; 65]>,
+) -> Result<SigningRequest> {
+    let request = SigningRequest {
+        id: RequestId([id; 32]),
+        digest: Prehash([id.wrapping_add(1); 32]),
+        json: r#"{ "amount": 42 }"#.into(),
+    };
+    sqlx::query(
+        "INSERT INTO signing_requests (wallet_id, id, digest, payload, signature, signed_at)
+         VALUES ($1, $2, $3, $4, $5, CASE WHEN $5::bytea IS NOT NULL THEN now() END)",
+    )
+    .bind(wallet.0)
+    .bind(request.id.0)
+    .bind(request.digest.0)
+    .bind(&request.json)
+    .bind(signature)
+    .execute(pool)
+    .await?;
+
+    for (order, &signer) in approvers.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO signing_approvals (wallet_id, request_id, signer_index, approval_order, signature)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(wallet.0)
+        .bind(request.id.0)
+        .bind(signer)
+        .bind(i16::try_from(order)?)
+        .bind([u8::try_from(signer)?; 64])
+        .execute(pool)
+        .await?;
+    }
+    Ok(request)
 }

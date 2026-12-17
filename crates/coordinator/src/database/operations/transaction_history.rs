@@ -1,4 +1,10 @@
-use crate::database::PostgresDatabase;
+//! Read persisted transaction queues for selected wallets.
+use super::SNAPSHOT;
+use crate::database::{
+    PostgresDatabase,
+    conversions::transactions::assemble_transactions,
+    tables::{signing_approvals, signing_requests},
+};
 use anyhow::Result;
 use async_trait::async_trait;
 use protocol::{WalletId, workflow::TransactionState};
@@ -13,7 +19,64 @@ pub trait TransactionHistory: Send + Sync {
 
 #[async_trait]
 impl TransactionHistory for PostgresDatabase {
-    async fn get_transactions(&self, _wallet_ids: &[WalletId]) -> Result<Vec<TransactionState>> {
-        todo!()
+    async fn get_transactions(&self, wallet_ids: &[WalletId]) -> Result<Vec<TransactionState>> {
+        if wallet_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let ids: Vec<_> = wallet_ids.iter().map(|id| id.0).collect();
+        let mut transaction = self.pool.begin_with(SNAPSHOT).await?;
+        let requests = signing_requests::list(&mut transaction, &ids).await?;
+        let approvals = signing_approvals::list(&mut transaction, &ids).await?;
+        transaction.commit().await?;
+
+        assemble_transactions(requests, approvals)
+    }
+}
+
+#[cfg(all(test, feature = "database-tests"))]
+mod tests {
+    use super::*;
+    use crate::database::operations::testing::{seed_completed_wallet, seed_request};
+    use protocol::workflow::TransactionStatus;
+    use sqlx::PgPool;
+
+    /// Wallets may reuse request IDs without sharing approvals or signatures.
+    #[sqlx::test]
+    async fn get_transactions_restores_each_selected_wallet_queue(pool: PgPool) -> Result<()> {
+        let first = seed_completed_wallet(&pool, 1, [2; 33]).await?.wallet_id;
+        let second = seed_completed_wallet(&pool, 2, [3; 33]).await?.wallet_id;
+        let other = seed_completed_wallet(&pool, 3, [4; 33]).await?.wallet_id;
+        let signed = seed_request(&pool, first, 9, &[1, 0], Some([7; 65])).await?;
+        seed_request(&pool, second, 9, &[0], None).await?;
+        let pending = seed_request(&pool, first, 2, &[1], None).await?;
+        seed_request(&pool, other, 9, &[1], None).await?;
+        let database = PostgresDatabase { pool };
+
+        assert!(database.get_transactions(&[]).await?.is_empty());
+        let history = database.get_transactions(&[first, second]).await?;
+        assert_eq!(history.len(), 3);
+        assert!(history.iter().all(|tx| tx.ready.is_empty()));
+
+        let queue: Vec<_> = history.iter().filter(|tx| tx.wallet_id == first).collect();
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0].request, signed);
+        assert!(matches!(&queue[0].status, TransactionStatus::Signed(bytes) if bytes == &[7; 65]));
+        assert_eq!(queue[0].approvals.len(), 2);
+        assert_eq!(queue[0].approvals[0].wallet_index, 1);
+        assert_eq!(queue[0].approvals[0].signature, [1; 64]);
+        assert_eq!(queue[0].approvals[1].wallet_index, 0);
+        assert_eq!(queue[1].request, pending);
+        assert!(matches!(queue[1].status, TransactionStatus::Pending));
+
+        let separate = history
+            .iter()
+            .find(|tx| tx.wallet_id == second)
+            .expect("second wallet");
+        assert_eq!(separate.request.id, signed.id);
+        assert!(matches!(separate.status, TransactionStatus::Pending));
+        assert_eq!(separate.approvals.len(), 1);
+        assert_eq!(separate.approvals[0].wallet_index, 0);
+        Ok(())
     }
 }
