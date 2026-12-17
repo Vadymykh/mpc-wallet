@@ -110,3 +110,11 @@ pub(crate) async fn finish_creation(
     .await?;
     Ok(result.rows_affected() == 1)
 }
+
+/// Permanently close all creation attempts left active by the previous coordinator.
+pub(crate) async fn fail_interrupted_creations(pool: &sqlx::PgPool) -> anyhow::Result<u64> {
+    let result = sqlx::query("UPDATE wallets SET status = 'failed' WHERE status = 'creating'")
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
+}
