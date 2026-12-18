@@ -9,10 +9,12 @@ use std::path::{Path, PathBuf};
 use tokio::net::TcpListener;
 
 /// Start a fresh coordinator for this test.
-pub async fn coordinator_url() -> Result<String> {
+pub async fn coordinator_url(pool: sqlx::PgPool) -> Result<String> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("ws://{}{}", listener.local_addr()?, protocol::WALLET_ROUTE);
-    tokio::spawn(async move { axum::serve(listener, coordinator::app()).await });
+    let database = coordinator::database::PostgresDatabase::from_pool(pool).await?;
+    let app = coordinator::app(std::sync::Arc::new(database)).await?;
+    tokio::spawn(async move { axum::serve(listener, app).await });
     Ok(url)
 }
 

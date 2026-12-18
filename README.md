@@ -35,6 +35,15 @@ sequenceDiagram
     Note over A,P: Compare the address on all three clients
 ```
 
+Provision a dedicated PostgreSQL database for the coordinator. Set
+`COORDINATOR_DATABASE_URL` to its connection URL in the server environment.
+Use separate databases for development and production. The binary never
+falls back to the SQLx test variable `DATABASE_URL`.
+
+Run one coordinator per database. Startup applies migrations and marks
+interrupted wallet creations as failed before binding the listener. Wallet
+commands and signing still use memory during this migration phase.
+
 Start the loopback coordinator in one terminal.
 
 ```sh
@@ -124,23 +133,18 @@ For `wss://`, terminate TLS at a WebSocket-capable reverse proxy or load balance
 that forwards to the coordinator. Use a certificate for the endpoint hostname
 issued by a CA in the signer's system trust store.
 
-## Run the end-to-end test
+## Run coordinator database and end-to-end tests
 
-```sh
-cargo test --locked -p e2e
-```
-
-## Run coordinator database tests
-
-The default test suite runs without PostgreSQL. From the repository root,
-run the following commands to use disposable PostgreSQL for the database tests.
-The inline `DATABASE_URL` overrides your development settings for this command only.
-SQLx creates a separate database for each test and applies the coordinator migrations.
+The default test suite runs without PostgreSQL. Enable `database-tests` to
+run the coordinator database tests and Rust E2E tests. SQLx creates a separate
+database for each test. Each E2E coordinator applies its embedded migrations
+and runs startup recovery on the test pool before serving WebSocket clients.
+Use the disposable service below and keep production credentials separate.
 
 ```sh
 docker compose -f compose.test.yaml up -d --wait
 DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres \
-  cargo test --locked -p coordinator --features database-tests database::
+  cargo test --locked -p coordinator -p e2e --features database-tests
 docker compose -f compose.test.yaml down
 ```
 

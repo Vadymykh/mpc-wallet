@@ -8,10 +8,10 @@ use signer::LocalIdentity;
 use std::fs;
 
 /// All clients derive the same wallet and retain independent encrypted shares.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn creates_two_of_three_wallet() -> Result<()> {
+#[sqlx::test(migrations = false)]
+async fn creates_two_of_three_wallet(pool: sqlx::PgPool) -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let url = common::coordinator_url().await?;
+    let url = common::coordinator_url(pool).await?;
     let clients = Clients::new(temp.path())?;
     let (manifest, [alice, bob, carol]) = clients.create_wallet(&url).await?;
     assert_eq!(alice, bob);
@@ -48,13 +48,13 @@ fn verify_local_storage(clients: &Clients, wallet_id: WalletId) -> Result<()> {
 }
 
 /// Inclusion in the manifest grants preview access only. The first unsolicited event would fail this test.
-#[tokio::test]
-async fn manual_membership() -> Result<()> {
+#[sqlx::test(migrations = false)]
+async fn manual_membership(pool: sqlx::PgPool) -> Result<()> {
     use protocol::workflow::{Event, SigningRequest};
     use signer::Client;
     let temp = tempfile::tempdir()?;
     let clients = Clients::new(temp.path())?;
-    let url = common::coordinator_url().await?;
+    let url = common::coordinator_url(pool).await?;
     let wallet = clients.manifest()?;
     let mut alice = Client::connect(&url, &clients.alice.identity).await?;
     let mut bob = Client::connect(&url, &clients.bob.identity).await?;

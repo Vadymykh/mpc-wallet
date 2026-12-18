@@ -30,7 +30,7 @@ Select **Import identity** on the lock screen and supply the file and original p
 
 ## Wallet creation
 
-Run the coordinator with `cargo run -p coordinator` from the repository root. During development, Vite proxies both wallet and MPC WebSockets to the coordinator on its own host at `127.0.0.1:8080`. Production builds default to `ws://127.0.0.1:8080/v1/wallets/ws` on the browser host. Set `VITE_COORDINATOR_URL` before starting Vite to override it.
+Set `COORDINATOR_DATABASE_URL` to a dedicated development PostgreSQL database. Run the coordinator with `cargo run -p coordinator` from the repository root. During development, Vite proxies both wallet and MPC WebSockets to the coordinator on its own host at `127.0.0.1:8080`. Production builds default to `ws://127.0.0.1:8080/v1/wallets/ws` on the browser host. Set `VITE_COORDINATOR_URL` before starting Vite to override it.
 
 Copy each participant's enrollment string from their dashboard. Create a wallet, paste the other participants' strings, select the threshold and verify the keys before confirming. Share the resulting wallet ID with those participants. Each can use **Join wallet** to review and join.
 
@@ -52,7 +52,7 @@ Keep the approving tabs open and unlocked. Approval counts persist across reconn
 
 ## Protocol tests
 
-To test against an isolated coordinator, build it with `cargo build -p coordinator` from the repository root and run `node --test tests/coordinator.integration.ts` from `apps/web`.
+To test against an isolated coordinator, run `docker compose -f compose.test.yaml up -d --wait` and `cargo build -p coordinator` from the repository root. Run `node --test tests/coordinator.integration.ts` from `apps/web`. The test overrides the database URL with the disposable PostgreSQL service on port 55432. Stop it from the repository root with `docker compose -f compose.test.yaml down`.
 
 Run `npm test` for Web Crypto and HPKE tests, including consent verification, session authentication, signed rounds, replay rejection and storage receipts. The integration command above also authenticates two MPC connections, relays an encrypted test message, crosses the auxiliary barrier and relays a broadcast. It checks approval, disconnect, replay and quorum selection. It uses synthetic round bytes and does not create a key share.
 

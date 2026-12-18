@@ -15,11 +15,11 @@ use protocol::{
 use signer::Client;
 
 /// Alice and Carol sign while Bob is offline, then Bob synchronizes the result.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn signs_ethereum_transaction() -> Result<()> {
+#[sqlx::test(migrations = false)]
+async fn signs_ethereum_transaction(pool: sqlx::PgPool) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let clients = Clients::new(temp.path())?;
-    let url = common::coordinator_url().await?;
+    let url = common::coordinator_url(pool).await?;
     let (manifest, [wallet, ..]) = clients.create_wallet(&url).await?;
     let transaction = mock_transaction();
     let request = signing_request(&transaction);

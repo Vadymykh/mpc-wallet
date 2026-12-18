@@ -3,6 +3,7 @@ import type { SigningSession, Transaction } from '../src/wallet/transactions.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { Coordinator } from '../src/wallet/coordinator.ts'
 import { authenticateCreation, type Creation } from '../src/mpc/creation.ts'
@@ -15,17 +16,25 @@ test(
   { timeout: 15000 },
   async (t) => {
     const server = spawn('../../target/debug/coordinator', ['127.0.0.1:0'], {
-      env: { ...process.env, RUST_LOG: 'info' },
+      env: {
+        ...process.env,
+        COORDINATOR_DATABASE_URL: 'postgres://postgres:test@127.0.0.1:55432/postgres',
+        RUST_LOG: 'info',
+      },
       stdio: ['ignore', 'pipe', 'inherit'],
     })
     t.after(() => server.kill())
-    const [line] = await Promise.race([
-      once(server.stdout, 'data'),
-      once(server, 'exit').then(() => {
-        throw new Error('Coordinator exited')
-      }),
-    ])
-    const url = 'ws://' + line.toString().trim().split(' ').at(-1) + '/v1/wallets/ws'
+    const output = createInterface({ input: server.stdout })
+    let url: string | undefined
+    for await (const line of output) {
+      const address = line.match(/Coordinator listening on (127\.0\.0\.1:\d+)/)
+      if (address) {
+        url = 'ws://' + address[1] + '/v1/wallets/ws'
+        break
+      }
+    }
+    assert.ok(url, 'Coordinator exited before listening')
+    const walletUrl = url
     /** Connect a new or returning browser identity and collect live membership updates. */
     async function connect(identity?: Awaited<ReturnType<typeof restoreKeys>>) {
       const { publicKeys, signing, encryption } =
@@ -39,7 +48,7 @@ test(
       const selected = Promise.withResolvers<SigningSession>()
       const received = Promise.withResolvers<{ id: string; items: Transaction[] }>()
       const client = new Coordinator(
-        url,
+        walletUrl,
         publicKeys,
         signing,
         (w) => {
@@ -89,7 +98,7 @@ test(
     /** Exercise real session authentication and routing without running CGGMP24. */
     async function attach(signer: typeof alice) {
       const session = await signer.creation
-      const socket = new WebSocket(url + '/mpc')
+      const socket = new WebSocket(walletUrl + '/mpc')
       socket.binaryType = 'arraybuffer'
       t.after(() => socket.close())
       async function next() {

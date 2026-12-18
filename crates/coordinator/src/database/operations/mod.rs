@@ -1,6 +1,6 @@
 //! Coordinator operations grouped by workflow.
 mod wallet_discovery;
-pub use wallet_discovery::WalletDiscovery;
+pub use wallet_discovery::{UserSnapshot, WalletDiscovery};
 mod wallet_creation;
 pub use wallet_creation::{CreationOutcome, WalletCreation};
 mod transaction_signing;

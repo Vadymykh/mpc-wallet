@@ -1,7 +1,9 @@
 //! Starts the Axum coordinator and binds its WebSocket endpoint.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use coordinator::database::PostgresDatabase;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 /// Serve both WebSocket routes on the supplied address, defaulting to loopback.
 #[tokio::main]
@@ -17,8 +19,14 @@ async fn main() -> Result<()> {
         .nth(1)
         .unwrap_or_else(|| "127.0.0.1:8080".into())
         .parse()?;
+    let url = std::env::var("COORDINATOR_DATABASE_URL")
+        .context("COORDINATOR_DATABASE_URL is required")?;
+    let database = PostgresDatabase::connect(&url)
+        .await
+        .context("initializing coordinator database")?;
+    let app = coordinator::app(Arc::new(database)).await?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!("Coordinator listening on {}", listener.local_addr()?);
-    axum::serve(listener, coordinator::app()).await?;
+    axum::serve(listener, app).await?;
     Ok(())
 }

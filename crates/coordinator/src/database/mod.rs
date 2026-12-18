@@ -24,8 +24,19 @@ pub struct PostgresDatabase {
 impl PostgresDatabase {
     /// Open the pool and apply embedded migrations before accepting writes.
     pub async fn connect(url: &str) -> Result<Self> {
-        let pool = PgPool::connect(url).await?;
+        Self::from_pool(PgPool::connect(url).await?).await
+    }
+
+    /// Apply coordinator migrations to an existing pool, including isolated SQLx test pools.
+    pub async fn from_pool(pool: PgPool) -> Result<Self> {
         sqlx::migrate!().run(&pool).await?;
         Ok(Self { pool })
     }
 }
+
+impl Database for PostgresDatabase {}
+
+#[cfg(test)]
+mod mocks;
+#[cfg(test)]
+pub(crate) use mocks::MockDatabase;

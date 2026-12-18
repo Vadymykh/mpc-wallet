@@ -19,7 +19,6 @@ pub enum CreationOutcome {
 }
 
 /// Persist caller-validated manifests, join consents and creation outcomes.
-#[cfg_attr(test, mockall::automock)]
 #[async_trait]
 pub trait WalletCreation: Send + Sync {
     /// Atomically initialize the roster if absent and record each signer's first verified join.

@@ -4,7 +4,6 @@ use anyhow::Result;
 use async_trait::async_trait;
 
 /// Database operations for coordinator recovery.
-#[cfg_attr(test, mockall::automock)]
 #[async_trait]
 pub trait CoordinatorRecovery: Send + Sync {
     /// Fail abandoned creation attempts on exclusive startup and return the affected count.

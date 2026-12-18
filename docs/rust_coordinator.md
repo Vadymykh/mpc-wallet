@@ -2,6 +2,13 @@
 
 The Axum server keeps public workflow state in memory. Signers run CGGMP24 locally. Use WSS outside loopback and route both WebSocket paths through the same proxy.
 
+## Startup
+
+Set `COORDINATOR_DATABASE_URL` to a dedicated PostgreSQL database and run
+one active coordinator per database. Startup connects, runs migrations and
+marks interrupted creations as failed before binding the socket. Any error
+stops startup. This phase does not yet persist new wallet or signing commands.
+
 ## Authenticated wallet connection
 
 At `/v1/wallets/ws` a fresh challenge authenticates the Ed25519 and X25519 public identity. Each identity has one live wallet connection. A snapshot of joined wallets and transactions ends with `Synced`. Later events carry the same state. Disconnecting clears readiness and preserves membership and approvals until server shutdown.

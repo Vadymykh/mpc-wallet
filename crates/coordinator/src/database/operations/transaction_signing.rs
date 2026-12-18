@@ -11,7 +11,6 @@ use protocol::{
 };
 
 /// Persist caller-authorized requests, approvals and final signatures.
-#[cfg_attr(test, mockall::automock)]
 #[async_trait]
 pub trait TransactionSigning: Send + Sync {
     /// Insert on first approval and preserve approval order. Reject changed or signed requests.

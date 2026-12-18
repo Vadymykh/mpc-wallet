@@ -10,7 +10,6 @@ use async_trait::async_trait;
 use protocol::{WalletId, workflow::TransactionState};
 
 /// Database operations for transaction history.
-#[cfg_attr(test, mockall::automock)]
 #[async_trait]
 pub trait TransactionHistory: Send + Sync {
     /// Load pending and signed transactions in each wallet’s queue order, omitting connection readiness.
@@ -26,12 +25,20 @@ impl TransactionHistory for PostgresDatabase {
 
         let ids: Vec<_> = wallet_ids.iter().map(|id| id.0).collect();
         let mut transaction = self.pool.begin_with(SNAPSHOT).await?;
-        let requests = signing_requests::list(&mut transaction, &ids).await?;
-        let approvals = signing_approvals::list(&mut transaction, &ids).await?;
+        let history = load_transactions(&mut transaction, &ids).await?;
         transaction.commit().await?;
-
-        assemble_transactions(requests, approvals)
+        Ok(history)
     }
+}
+
+/// Read requests and ordered approvals within the caller's snapshot.
+pub(super) async fn load_transactions(
+    connection: &mut sqlx::PgConnection,
+    ids: &[[u8; 32]],
+) -> Result<Vec<TransactionState>> {
+    let requests = signing_requests::list(connection, ids).await?;
+    let approvals = signing_approvals::list(connection, ids).await?;
+    assemble_transactions(requests, approvals)
 }
 
 #[cfg(all(test, feature = "database-tests"))]

@@ -1,5 +1,6 @@
 //! Track connected identities and dispatch commands to the appropriate wallet.
 
+use crate::database::Database;
 use crate::session::Session;
 use crate::wallet::{AttemptResult, Wallet};
 use anyhow::{Context, Result, ensure};
@@ -12,8 +13,10 @@ use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
 
 /// Wallet changes take online access first, then one wallet, then the session map.
 /// Subscription and disconnect take exclusive online access for a consistent snapshot.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Registry {
+    /// Shared persistence for startup recovery and wallet operations.
+    database: Arc<dyn Database>,
     /// Wallets remain registered for the coordinator's lifetime.
     wallets: Arc<RwLock<HashMap<WalletId, Arc<Mutex<Wallet>>>>>,
     /// Only scheduled attempts accept MPC connections.
@@ -42,6 +45,25 @@ struct ConnectedSigner {
 }
 
 impl Registry {
+    /// Recover interrupted creation attempts before exposing any routes.
+    pub(super) async fn start(database: Arc<dyn Database>) -> Result<Self> {
+        let registry = Self {
+            database,
+            wallets: Default::default(),
+            sessions: Default::default(),
+            online: Default::default(),
+        };
+        let failed = registry
+            .database
+            .fail_interrupted_creations()
+            .await
+            .context("recovering interrupted wallet creations")?;
+        if failed > 0 {
+            tracing::warn!(failed, "Marked interrupted wallet creations as failed");
+        }
+        Ok(registry)
+    }
+
     /// Resolve a session once per authenticated connection.
     pub async fn session(&self, commitment: &[u8; 32]) -> Result<Arc<Session>> {
         self.sessions
@@ -254,7 +276,12 @@ mod tests {
     /// Exercise the scheduler independently of expensive distributed key generation.
     #[tokio::test]
     async fn aborting_the_active_attempt_releases_the_next_request() -> Result<()> {
-        let registry = Registry::default();
+        let mut database = crate::database::MockDatabase::new();
+        database
+            .expect_fail_interrupted_creations()
+            .once()
+            .returning(|| Ok(0));
+        let registry = Registry::start(Arc::new(database)).await?;
         let wallet = wallet_with_two_ready_requests()?;
         let wallet_id = wallet.manifest().wallet_id;
         let wallet = Arc::new(Mutex::new(wallet));

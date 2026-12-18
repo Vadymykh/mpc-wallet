@@ -1,5 +1,5 @@
 //! Assemble wallet snapshots from configuration and ordered roster reads.
-use super::SNAPSHOT;
+use super::{SNAPSHOT, transaction_history::load_transactions};
 use crate::database::{
     PostgresDatabase,
     conversions::wallets::assemble_wallet,
@@ -7,31 +7,43 @@ use crate::database::{
 };
 use anyhow::Result;
 use async_trait::async_trait;
-use protocol::{Identity, WalletId, workflow::WalletState};
+use protocol::{
+    Identity, WalletId,
+    workflow::{TransactionState, WalletState},
+};
 use std::collections::HashMap;
 
+/// Durable state visible to one authenticated identity at a single point in time.
+#[derive(Default)]
+pub struct UserSnapshot {
+    /// Explicitly joined wallets, oldest first.
+    pub wallets: Vec<WalletState>,
+    /// Request history in per-wallet queue order, without live readiness.
+    pub transactions: Vec<TransactionState>,
+}
+
 /// Database operations for wallet discovery.
-#[cfg_attr(test, mockall::automock)]
 #[async_trait]
 pub trait WalletDiscovery: Send + Sync {
-    /// List only wallets explicitly joined by this identity. Both public keys must match.
-    async fn get_user_wallets(&self, identity: &Identity) -> Result<Vec<WalletState>>;
+    /// Load joined wallets and their transactions together. Both public keys must match.
+    async fn get_user_snapshot(&self, identity: &Identity) -> Result<UserSnapshot>;
     /// Load configuration and membership for a single wallet, including invitation previews.
     async fn get_wallet(&self, wallet_id: WalletId) -> Result<Option<WalletState>>;
 }
 
 #[async_trait]
 impl WalletDiscovery for PostgresDatabase {
-    async fn get_user_wallets(&self, identity: &Identity) -> Result<Vec<WalletState>> {
+    async fn get_user_snapshot(&self, identity: &Identity) -> Result<UserSnapshot> {
         let mut transaction = self.pool.begin_with(SNAPSHOT).await?;
         let wallets = wallets::joined_by(&mut transaction, identity).await?;
         if wallets.is_empty() {
             transaction.commit().await?;
-            return Ok(Vec::new());
+            return Ok(UserSnapshot::default());
         }
 
         let ids: Vec<_> = wallets.iter().map(|wallet| wallet.id).collect();
         let signers = wallet_signers::list(&mut transaction, &ids).await?;
+        let transactions = load_transactions(&mut transaction, &ids).await?;
         transaction.commit().await?;
 
         let mut rosters = HashMap::with_capacity(wallets.len());
@@ -42,13 +54,17 @@ impl WalletDiscovery for PostgresDatabase {
                 .push(signer);
         }
 
-        wallets
+        let wallets = wallets
             .into_iter()
             .map(|wallet| {
                 let roster = rosters.remove(&wallet.id).unwrap_or_default();
                 assemble_wallet(wallet, roster)
             })
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok(UserSnapshot {
+            wallets,
+            transactions,
+        })
     }
 
     async fn get_wallet(&self, wallet_id: WalletId) -> Result<Option<WalletState>> {
@@ -66,7 +82,7 @@ impl WalletDiscovery for PostgresDatabase {
 #[cfg(all(test, feature = "database-tests"))]
 mod tests {
     use super::*;
-    use crate::database::operations::testing::{seed_completed_wallet, seed_wallet};
+    use crate::database::operations::testing::{seed_completed_wallet, seed_request, seed_wallet};
     use protocol::workflow::WalletStatus;
     use sqlx::PgPool;
 
@@ -104,19 +120,29 @@ mod tests {
 
     /// Only explicit joins by the exact identity appear, oldest wallet first.
     #[sqlx::test]
-    async fn get_user_wallets_lists_only_joined_wallets(pool: PgPool) -> Result<()> {
+    async fn get_user_snapshot_lists_only_joined_wallets(pool: PgPool) -> Result<()> {
         let database = PostgresDatabase { pool };
         let first = seed_completed_wallet(&database.pool, 1, [2; 33]).await?;
         seed_wallet(&database.pool, 2, &[1]).await?;
         let last = seed_wallet(&database.pool, 3, &[0]).await?;
 
+        let request = seed_request(&database.pool, first.wallet_id, 7, &[0], None).await?;
         let mixed = Identity {
             signing: first.signer(0)?.signing,
             encryption: first.signer(1)?.encryption,
         };
-        assert!(database.get_user_wallets(&mixed).await?.is_empty());
+        let empty = database.get_user_snapshot(&mixed).await?;
+        assert!(empty.wallets.is_empty());
+        assert!(empty.transactions.is_empty());
 
-        let wallets = database.get_user_wallets(first.signer(0)?).await?;
+        let UserSnapshot {
+            wallets,
+            transactions,
+        } = database.get_user_snapshot(first.signer(0)?).await?;
+        assert_eq!(transactions.len(), 1);
+        assert_eq!(transactions[0].wallet_id, first.wallet_id);
+        assert_eq!(transactions[0].request, request);
+        assert!(transactions[0].ready.is_empty());
         assert_eq!(wallets.len(), 2);
         assert_eq!(wallets[0].manifest, first);
         assert_eq!(wallets[0].joined, [1, 0]);
