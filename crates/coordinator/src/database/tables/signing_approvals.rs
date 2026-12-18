@@ -19,14 +19,16 @@ pub(crate) struct ApprovalRow {
 pub(crate) async fn list(
     connection: &mut PgConnection,
     wallet_ids: &[[u8; 32]],
+    requests: Option<&[[u8; 32]]>,
 ) -> sqlx::Result<Vec<ApprovalRow>> {
     sqlx::query_as(
         "SELECT wallet_id, request_id, signer_index, signature
          FROM signing_approvals
-         WHERE wallet_id = ANY($1)
+         WHERE wallet_id = ANY($1) AND ($2::bytea[] IS NULL OR request_id = ANY($2))
          ORDER BY wallet_id, request_id, approval_order",
     )
     .bind(wallet_ids)
+    .bind(requests)
     .fetch_all(connection)
     .await
 }

@@ -10,6 +10,7 @@ use axum::extract::{
 };
 use protocol::{MAX_FRAME, ServerMessage};
 use rand::{RngCore, rngs::OsRng};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::{sync::CancellationToken, task::task_tracker::TaskTrackerToken};
 
@@ -21,9 +22,9 @@ fn bounded(ws: WebSocketUpgrade) -> WebSocketUpgrade {
 /// Give the client a bounded opportunity to receive a terminal error.
 async fn serve(
     mut socket: WebSocket,
-    registry: Registry,
+    registry: Arc<Registry>,
     _task: TaskTrackerToken,
-    handler: impl AsyncFnOnce(&mut WebSocket, &Registry) -> Result<()>,
+    handler: impl AsyncFnOnce(&mut WebSocket, &Arc<Registry>) -> Result<()>,
 ) {
     let result = handler(&mut socket, &registry).await;
     let _ = tokio::time::timeout(Duration::from_secs(2), async {

@@ -1,6 +1,6 @@
 # MPC wallet
 
-The Rust POC creates secp256k1 threshold wallets. Each signer runs CGGMP24 locally and saves an encrypted key share. The coordinator relays authenticated round messages and keeps public wallet metadata in memory. Private round messages use recipient-only HPKE encryption.
+The Rust POC creates secp256k1 threshold wallets. Each signer runs CGGMP24 locally and saves an encrypted key share. The coordinator relays authenticated round messages and stores public wallet metadata and signing history in PostgreSQL. Private round messages use recipient-only HPKE encryption.
 
 ## Create a 2-of-3 wallet locally
 
@@ -41,8 +41,9 @@ Use separate databases for development and production. The binary never
 falls back to the SQLx test variable `DATABASE_URL`.
 
 Run one coordinator per database. Startup applies migrations and marks
-interrupted wallet creations as failed before binding the listener. Wallet
-commands and signing still use memory during this migration phase.
+interrupted wallet creations as failed before binding the listener. Membership,
+approvals and completed results survive restarts. Participants must renew
+readiness by joining or approving again before pending work can start.
 
 Start the loopback coordinator in one terminal.
 

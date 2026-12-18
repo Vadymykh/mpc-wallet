@@ -41,7 +41,7 @@ impl TransactionSigning for PostgresDatabase {
         let mut transaction = self.pool.begin().await?;
         ensure!(
             signing_requests::initialize_or_lock(&mut transaction, wallet_id, request).await?,
-            "transaction changed or already signed"
+            "transaction changed or request already started"
         );
         signing_approvals::record(&mut transaction, wallet_id, request.id, consent).await?;
         transaction.commit().await?;
@@ -111,7 +111,7 @@ mod tests {
             database.approve_request(id, &request, &second),
             database.approve_request(id, &request, &retry),
         )?;
-        let history = database.get_transactions(&[id]).await?;
+        let history = database.get_tx_requests(id, &[request.id]).await?;
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].request, request);
         assert!(matches!(history[0].status, TransactionStatus::Pending));
@@ -149,7 +149,8 @@ mod tests {
                 .await
                 .is_err()
         );
-        let history = database.get_transactions(&[id]).await?;
+        database.complete_request(id, request.id, expected).await?;
+        let history = database.get_tx_requests(id, &[request.id]).await?;
         assert_eq!(history.len(), 1);
         assert!(
             matches!(&history[0].status, TransactionStatus::Signed(bytes) if bytes == &expected)

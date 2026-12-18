@@ -7,20 +7,24 @@ use axum::{
     response::Response,
 };
 use protocol::{Envelope, MPC_TIMEOUT, SessionAuthentication};
+use std::sync::Arc;
 
 /// Open an MPC connection for one scheduled attempt.
-pub(crate) async fn upgrade(State(registry): State<Registry>, ws: WebSocketUpgrade) -> Response {
+pub(crate) async fn upgrade(
+    State(registry): State<Arc<Registry>>,
+    ws: WebSocketUpgrade,
+) -> Response {
     let task = registry.tasks.token();
     bounded(ws).on_upgrade(move |socket| serve(socket, registry, task, run))
 }
 
 /// Authenticates a signer, registers it with its session, and pumps messages until the connection ends.
-async fn run(socket: &mut WebSocket, registry: &Registry) -> Result<()> {
+async fn run(socket: &mut WebSocket, registry: &Arc<Registry>) -> Result<()> {
     let (challenge, authentication) =
         request_proof::<SessionAuthentication>(socket, &registry.shutdown).await?;
     let commitment = authentication.verify(challenge)?;
     let session_index = authentication.session_index;
-    let session = registry.session(&commitment).await?;
+    let session = registry.session_by_commitment(&commitment)?;
     let mut outbound_messages = session.join(session_index).await?;
 
     // Socket writes happen outside the session lock so a slow client cannot hold it.

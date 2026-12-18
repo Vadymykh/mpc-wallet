@@ -19,8 +19,19 @@ use signer::Client;
 async fn signs_ethereum_transaction(pool: sqlx::PgPool) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let clients = Clients::new(temp.path())?;
-    let url = common::coordinator_url(pool).await?;
+    let (stop, signal) = tokio::sync::oneshot::channel();
+    let (url, server) = common::start_coordinator(pool.clone(), async move {
+        let _ = signal.await;
+    })
+    .await?;
     let (manifest, [wallet, ..]) = clients.create_wallet(&url).await?;
+    stop.send(()).unwrap();
+    server.await??;
+    let (stop, signal) = tokio::sync::oneshot::channel();
+    let (url, server) = common::start_coordinator(pool.clone(), async move {
+        let _ = signal.await;
+    })
+    .await?;
     let transaction = mock_transaction();
     let request = signing_request(&transaction);
 
@@ -35,6 +46,9 @@ async fn signs_ethereum_transaction(pool: sqlx::PgPool) -> Result<()> {
 
     assert_eq!(alice, carol);
     verify_signature(&transaction, &wallet.public_key, &alice)?;
+    stop.send(()).unwrap();
+    server.await??;
+    let url = common::coordinator_url(pool).await?;
     clients.bob.verify_snapshot(&url, &manifest, &alice).await
 }
 

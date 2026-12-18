@@ -10,12 +10,20 @@ use tokio::net::TcpListener;
 
 /// Start a fresh coordinator for this test.
 pub async fn coordinator_url(pool: sqlx::PgPool) -> Result<String> {
+    let (url, _task) = start_coordinator(pool, std::future::pending()).await?;
+    Ok(url)
+}
+
+/// Serve until the test requests shutdown and drain before restarting.
+pub async fn start_coordinator(
+    pool: sqlx::PgPool,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(String, tokio::task::JoinHandle<std::io::Result<()>>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("ws://{}{}", listener.local_addr()?, protocol::WALLET_ROUTE);
     let database = coordinator::database::PostgresDatabase::from_pool(pool).await?;
     let app = coordinator::Coordinator::start(std::sync::Arc::new(database)).await?;
-    tokio::spawn(app.serve(listener, std::future::pending()));
-    Ok(url)
+    Ok((url, tokio::spawn(app.serve(listener, shutdown))))
 }
 
 /// Independent participants in a two-of-three test wallet.

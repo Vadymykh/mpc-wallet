@@ -10,31 +10,37 @@ use protocol::{
     Identity,
     workflow::{Command, Event, Login},
 };
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 /// Keep a wallet connection open across creation and signing attempts.
-pub(crate) async fn upgrade(State(registry): State<Registry>, ws: WebSocketUpgrade) -> Response {
+pub(crate) async fn upgrade(
+    State(registry): State<Arc<Registry>>,
+    ws: WebSocketUpgrade,
+) -> Response {
     let task = registry.tasks.token();
     bounded(ws).on_upgrade(move |socket| serve(socket, registry, task, run))
 }
 
 /// Authenticate and subscribe before sending the wallet snapshot.
-async fn run(socket: &mut WebSocket, registry: &Registry) -> Result<()> {
+async fn run(socket: &mut WebSocket, registry: &Arc<Registry>) -> Result<()> {
     let (challenge, login) = request_proof::<Login>(socket, &registry.shutdown).await?;
     login.verify(challenge)?;
     let identity = login.identity;
     let cancellation = registry.shutdown.child_token();
-    let (snapshot, events) = registry.subscribe(&identity, cancellation.clone()).await?;
+    let (snapshot, events) = registry
+        .register_signer(&identity, cancellation.clone())
+        .await?;
     let result = exchange_events(socket, registry, &identity, snapshot, events, cancellation).await;
-    registry.disconnect(&identity).await;
+    registry.disconnect_signer(&identity).await;
     result
 }
 
 /// Finish the snapshot before delivering live updates. Never hold the lock during socket I/O.
 async fn exchange_events(
     socket: &mut WebSocket,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     identity: &Identity,
     snapshot: Vec<Event>,
     mut events: mpsc::Receiver<Event>,
@@ -56,7 +62,7 @@ async fn exchange_events(
                 event
             }
             command = receive::<Command>(socket) => {
-                match registry.apply_command(identity, command?).await {
+                match registry.handle_wallet_command(identity, command?).await {
                     Ok(()) => continue,
                     Err(error) => Event::Error(error.to_string()),
                 }

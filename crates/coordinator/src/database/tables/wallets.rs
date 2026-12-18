@@ -93,7 +93,7 @@ pub(crate) async fn claim_creation(
     Ok(result.rows_affected() == 1)
 }
 
-/// Finalize only a claimed wallet. A missing key records permanent failure.
+/// Finalize a claimed wallet or acknowledge an identical outcome after a lost response.
 pub(crate) async fn finish_creation(
     pool: &sqlx::PgPool,
     id: WalletId,
@@ -102,7 +102,8 @@ pub(crate) async fn finish_creation(
     let result = sqlx::query(
         "UPDATE wallets SET status = CASE WHEN $2::bytea IS NULL THEN 'failed' ELSE 'created' END,
                             public_key = $2
-         WHERE id = $1 AND status = 'creating'",
+         WHERE id = $1 AND (status = 'creating'
+            OR (status IN ('created', 'failed') AND public_key IS NOT DISTINCT FROM $2))",
     )
     .bind(id.0)
     .bind(public_key)

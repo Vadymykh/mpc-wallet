@@ -7,27 +7,34 @@ use crate::database::{
 };
 use anyhow::Result;
 use async_trait::async_trait;
-use protocol::{WalletId, workflow::TransactionState};
+use protocol::{RequestId, WalletId, workflow::TransactionState};
 
 /// Database operations for transaction history.
 #[async_trait]
 pub trait TransactionHistory: Send + Sync {
-    /// Load pending and signed transactions in each wallet’s queue order, omitting connection readiness.
-    async fn get_transactions(&self, wallet_ids: &[WalletId]) -> Result<Vec<TransactionState>>;
+    /// Read selected requests in durable queue order, including a just-completed result.
+    async fn get_tx_requests(
+        &self,
+        wallet_id: WalletId,
+        requests: &[RequestId],
+    ) -> Result<Vec<TransactionState>>;
 }
 
 #[async_trait]
 impl TransactionHistory for PostgresDatabase {
-    async fn get_transactions(&self, wallet_ids: &[WalletId]) -> Result<Vec<TransactionState>> {
-        if wallet_ids.is_empty() {
-            return Ok(Vec::new());
+    async fn get_tx_requests(
+        &self,
+        wallet_id: WalletId,
+        requests: &[RequestId],
+    ) -> Result<Vec<TransactionState>> {
+        if requests.is_empty() {
+            return Ok(vec![]);
         }
-
-        let ids: Vec<_> = wallet_ids.iter().map(|id| id.0).collect();
+        let selected: Vec<_> = requests.iter().map(|id| id.0).collect();
         let mut transaction = self.pool.begin_with(SNAPSHOT).await?;
-        let history = load_transactions(&mut transaction, &ids).await?;
+        let result = load_transactions(&mut transaction, &[wallet_id.0], Some(&selected)).await?;
         transaction.commit().await?;
-        Ok(history)
+        Ok(result)
     }
 }
 
@@ -35,9 +42,10 @@ impl TransactionHistory for PostgresDatabase {
 pub(super) async fn load_transactions(
     connection: &mut sqlx::PgConnection,
     ids: &[[u8; 32]],
+    selected: Option<&[[u8; 32]]>,
 ) -> Result<Vec<TransactionState>> {
-    let requests = signing_requests::list(connection, ids).await?;
-    let approvals = signing_approvals::list(connection, ids).await?;
+    let requests = signing_requests::list(connection, ids, selected).await?;
+    let approvals = signing_approvals::list(connection, ids, selected).await?;
     assemble_transactions(requests, approvals)
 }
 
@@ -50,7 +58,7 @@ mod tests {
 
     /// Wallets may reuse request IDs without sharing approvals or signatures.
     #[sqlx::test]
-    async fn get_transactions_restores_each_selected_wallet_queue(pool: PgPool) -> Result<()> {
+    async fn get_requests_restores_only_selected_rows_in_queue_order(pool: PgPool) -> Result<()> {
         let first = seed_completed_wallet(&pool, 1, [2; 33]).await?.wallet_id;
         let second = seed_completed_wallet(&pool, 2, [3; 33]).await?.wallet_id;
         let other = seed_completed_wallet(&pool, 3, [4; 33]).await?.wallet_id;
@@ -60,9 +68,12 @@ mod tests {
         seed_request(&pool, other, 9, &[1], None).await?;
         let database = PostgresDatabase { pool };
 
-        assert!(database.get_transactions(&[]).await?.is_empty());
-        let history = database.get_transactions(&[first, second]).await?;
-        assert_eq!(history.len(), 3);
+        seed_request(&database.pool, first, 5, &[1], None).await?;
+        assert!(database.get_tx_requests(first, &[]).await?.is_empty());
+        let history = database
+            .get_tx_requests(first, &[pending.id, signed.id])
+            .await?;
+        assert_eq!(history.len(), 2);
         assert!(history.iter().all(|tx| tx.ready.is_empty()));
 
         let queue: Vec<_> = history.iter().filter(|tx| tx.wallet_id == first).collect();
@@ -76,7 +87,8 @@ mod tests {
         assert_eq!(queue[1].request, pending);
         assert!(matches!(queue[1].status, TransactionStatus::Pending));
 
-        let separate = history
+        let other_history = database.get_tx_requests(second, &[signed.id]).await?;
+        let separate = other_history
             .iter()
             .find(|tx| tx.wallet_id == second)
             .expect("second wallet");

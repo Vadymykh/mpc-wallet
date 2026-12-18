@@ -1,139 +1,86 @@
+//! Scheduling uses committed approval order and current connection readiness.
 use super::*;
-use TransactionStatus::{Pending, Signing};
-use protocol::workflow::TransactionStatus;
+use anyhow::Result;
 use protocol::{
-    Identity, Prehash, RequestId,
-    workflow::{Consent, SigningRequest, TransactionState},
+    Identity, Manifest, Prehash,
+    workflow::{Consent, SigningRequest},
 };
 
-/// Disconnecting retains approvals while removing readiness from every request.
-#[test]
-fn disconnect_requires_fresh_readiness() -> Result<()> {
-    let mut wallet = wallet_with_two_ready_requests()?;
-    let identity = wallet.manifest.signer(0)?.clone();
-    let updates = wallet.disconnect(&identity);
-    assert_eq!(updates.len(), 2);
-    assert!(updates.iter().all(|event| matches!(event, Event::Transaction(tx) if tx.ready == [1].into() && tx.approvals.len()==2)));
-    assert!(wallet.disconnect(&identity).is_empty());
-    assert!(wallet.next_attempt().is_none());
-    for entry in &wallet.queue {
-        assert_eq!(entry.transaction().approvals.len(), 2);
-        assert_eq!(entry.plan_signing(1, &[]).unwrap().wallet_indices, vec![1]);
-    }
-    Ok(())
-}
-
-/// A request without a ready quorum does not block the rest of the queue.
-#[test]
-fn skips_unready_request() -> Result<()> {
-    let mut wallet = wallet_with_two_ready_requests()?;
-    wallet.queue[0].disconnect(0);
-    let attempt = wallet.next_attempt().expect("second request is ready");
-    let Event::Transaction(TransactionState {
-        status: Signing(signing),
-        ..
-    }) = wallet.start_attempt(attempt)
-    else {
-        panic!("expected signing attempt");
-    };
-    assert_eq!(signing.digest, wallet.queue[1].transaction().request.digest);
-    assert_eq!(signing.wallet_indices, vec![0, 1]);
-    assert!(matches!(wallet.queue[0].transaction().status, Pending));
-    Ok(())
-}
-
-/// Build a created wallet with two fully approved transactions in arrival order.
-pub(crate) fn wallet_with_two_ready_requests() -> Result<Wallet> {
+/// Two persisted requests with a fully ready quorum in reverse connection order.
+pub(crate) fn ready_wallet() -> Result<(WalletState, WalletRuntime, Vec<TransactionState>)> {
     let manifest = test_manifest()?;
-    let wallet_id = manifest.wallet_id;
-    let queue = [2, 3]
+    let mut wallet = WalletRuntime::default();
+    let requests = [2, 3]
         .into_iter()
         .map(|seed| {
-            let mut entry = QueuedTransaction::new(
-                wallet_id,
-                SigningRequest {
-                    id: RequestId([seed; 32]),
+            let id = RequestId([seed; 32]);
+            wallet.signing_ready.insert(id, [1, 0].into());
+            TransactionState {
+                wallet_id: manifest.wallet_id,
+                request: SigningRequest {
+                    id,
                     digest: Prehash([seed; 32]),
                     json: "{}".into(),
                 },
-            );
-            for wallet_index in 0..2 {
-                entry.record_approval(Consent {
-                    wallet_index,
-                    signature: vec![],
-                })?;
+                approvals: [0, 1]
+                    .map(|wallet_index| Consent {
+                        wallet_index,
+                        signature: vec![],
+                    })
+                    .to_vec(),
+                ready: Default::default(),
+                status: TransactionStatus::Pending,
             }
-            Ok(entry)
         })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Wallet {
+        .collect();
+    let state = WalletState {
         manifest,
-
+        joined: vec![0, 1],
         status: WalletStatus::Created {
             public_key: hex::decode(
                 "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
             )?,
         },
-
-        creation_consents: (0..2)
-            .map(|wallet_index| Consent {
-                wallet_index,
-                signature: vec![],
-            })
-            .collect(),
-        ready_members: HashSet::new(),
-        queue,
-    })
+    };
+    Ok((state, wallet, requests))
 }
 
-/// A failed attempt keeps signed approvals but clears the entire ready quorum.
+/// Losing all connections clears readiness but preserves the attempt until completion.
 #[test]
-fn failed_signing_requires_every_approver_to_be_ready_again() -> Result<()> {
-    let mut wallet = wallet_with_two_ready_requests()?;
-    let attempt = wallet.next_attempt().unwrap();
-    wallet.start_attempt(attempt);
-    wallet.finish_attempt(None);
-    let first = &mut wallet.queue[0];
-    let approvals = first.transaction().approvals.clone();
-    assert_eq!(approvals.len(), 2);
-    for approval in approvals {
-        assert!(first.plan_signing(2, &[]).is_none());
-        first.record_approval(approval)?;
-    }
-    assert_eq!(first.transaction().approvals.len(), 2);
-    assert!(matches!(
-        wallet.next_attempt(),
-        Some(Attempt::Signing { queue_index: 0, .. })
-    ));
+fn disconnect_requires_fresh_readiness() -> Result<()> {
+    let (state, mut wallet, mut requests) = ready_wallet()?;
+    wallet.active = wallet.plan_mpc_attempt(&state, &requests);
+    assert_eq!(wallet.clear_signer_readiness(0).len(), 2);
+    assert!(wallet.clear_signer_readiness(0).is_empty());
+    wallet.clear_signer_readiness(1);
+    assert_eq!(wallet.signing_ready.len(), 1);
+    wallet.update_tx_connection_state(&mut requests[0]);
+    assert!(requests[0].ready.is_empty());
+    assert!(matches!(requests[0].status, TransactionStatus::Signing(_)));
+    assert!(wallet.plan_mpc_attempt(&state, &requests).is_none());
     Ok(())
 }
 
-/// Rejoining restores readiness without changing membership or consent order.
+/// Skip a request without quorum and select signers in approval order.
 #[test]
-fn rejoin_preserves_first_consent_order() -> Result<()> {
-    let manifest = test_manifest()?;
-    let first = manifest.signer(1)?.clone();
-    let mut wallet = Wallet::new(manifest);
-    let join = |wallet_index| Consent {
-        wallet_index,
-        signature: vec![],
+fn skips_unready_request() -> Result<()> {
+    let (state, mut wallet, requests) = ready_wallet()?;
+    wallet.signing_ready.remove(&requests[0].request.id);
+    let Some(Attempt::Signing {
+        transaction_id,
+        context,
+    }) = wallet.plan_mpc_attempt(&state, &requests)
+    else {
+        panic!("expected signing")
     };
-    wallet.join(join(1));
-    wallet.disconnect(&first);
-    wallet.join(join(0));
-    assert!(wallet.next_attempt().is_none());
-    let Event::WalletUpdated(snapshot) = wallet.join(join(1)) else {
-        panic!("expected membership update");
-    };
-    assert_eq!(snapshot.joined, [1, 0]);
-    assert_eq!(
-        wallet.members().collect::<Vec<_>>(),
-        [&first, wallet.manifest.signer(0)?]
-    );
-    assert!(matches!(wallet.next_attempt(), Some(Attempt::Creation)));
+    assert_eq!(transaction_id, requests[1].request.id);
+    assert_eq!(context.wallet_indices, vec![0, 1]);
+    wallet.clear_signer_readiness(0);
+    assert!(wallet.plan_mpc_attempt(&state, &requests).is_none());
+    wallet.clear_signer_readiness(1);
+    assert!(wallet.idle());
     Ok(())
 }
-
 /// Two signers with RFC 8032 public test keys.
 fn test_manifest() -> Result<Manifest> {
     let keys = [

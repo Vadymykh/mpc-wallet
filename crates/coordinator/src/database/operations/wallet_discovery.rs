@@ -25,6 +25,8 @@ pub struct UserSnapshot {
 /// Database operations for wallet discovery.
 #[async_trait]
 pub trait WalletDiscovery: Send + Sync {
+    /// Identify the wallets to lock before taking a subscription snapshot.
+    async fn get_joined_wallet_ids(&self, identity: &Identity) -> Result<Vec<WalletId>>;
     /// Load joined wallets and their transactions together. Both public keys must match.
     async fn get_user_snapshot(&self, identity: &Identity) -> Result<UserSnapshot>;
     /// Load configuration and membership for a single wallet, including invitation previews.
@@ -33,6 +35,14 @@ pub trait WalletDiscovery: Send + Sync {
 
 #[async_trait]
 impl WalletDiscovery for PostgresDatabase {
+    async fn get_joined_wallet_ids(&self, identity: &Identity) -> Result<Vec<WalletId>> {
+        Ok(wallet_signers::joined_wallet_ids(&self.pool, identity)
+            .await?
+            .into_iter()
+            .map(WalletId)
+            .collect())
+    }
+
     async fn get_user_snapshot(&self, identity: &Identity) -> Result<UserSnapshot> {
         let mut transaction = self.pool.begin_with(SNAPSHOT).await?;
         let wallets = wallets::joined_by(&mut transaction, identity).await?;
@@ -43,7 +53,7 @@ impl WalletDiscovery for PostgresDatabase {
 
         let ids: Vec<_> = wallets.iter().map(|wallet| wallet.id).collect();
         let signers = wallet_signers::list(&mut transaction, &ids).await?;
-        let transactions = load_transactions(&mut transaction, &ids).await?;
+        let transactions = load_transactions(&mut transaction, &ids, None).await?;
         transaction.commit().await?;
 
         let mut rosters = HashMap::with_capacity(wallets.len());
@@ -131,6 +141,10 @@ mod tests {
             signing: first.signer(0)?.signing,
             encryption: first.signer(1)?.encryption,
         };
+        assert!(database.get_joined_wallet_ids(&mixed).await?.is_empty());
+        let ids = database.get_joined_wallet_ids(first.signer(0)?).await?;
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&first.wallet_id) && ids.contains(&last.wallet_id));
         let empty = database.get_user_snapshot(&mixed).await?;
         assert!(empty.wallets.is_empty());
         assert!(empty.transactions.is_empty());

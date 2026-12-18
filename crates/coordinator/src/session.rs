@@ -190,7 +190,7 @@ impl Session {
                 .record_auxiliary_completion(session_index),
             Payload::Stored { public_key } => {
                 protocol::ethereum_address(public_key)?;
-                let result = AttemptResult::PublicKey(public_key.clone());
+                let result = AttemptResult::PublicKey(public_key.as_slice().try_into()?);
                 self.accept_sequence(&envelope).await?.record_confirmation(
                     session_index,
                     envelope,
@@ -207,7 +207,7 @@ impl Session {
                 self.accept_sequence(&envelope).await?.record_confirmation(
                     session_index,
                     envelope,
-                    AttemptResult::Signature(recoverable),
+                    AttemptResult::Signature(recoverable.as_slice().try_into()?),
                 )
             }
         }

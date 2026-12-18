@@ -163,6 +163,9 @@ mod tests {
                 .await
                 .is_err()
         );
+        database
+            .finish_wallet_creation(successful, created())
+            .await?;
         assert_eq!(
             database.get_wallet(successful).await?.unwrap().status,
             WalletStatus::Created {

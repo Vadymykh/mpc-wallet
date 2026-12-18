@@ -1,5 +1,5 @@
 //! Ordered wallet rosters and membership.
-use protocol::{Manifest, WalletId, workflow::Consent};
+use protocol::{Identity, Manifest, WalletId, workflow::Consent};
 use sqlx::PgConnection;
 
 /// Public identity and membership of one invited signer.
@@ -15,6 +15,21 @@ pub(crate) struct SignerRow {
     pub encryption_key: [u8; 32],
     /// First consent position, absent until the signer joins.
     pub join_order: Option<i16>,
+}
+
+/// Identify explicit joins for the authenticated pair of public keys.
+pub(crate) async fn joined_wallet_ids(
+    pool: &sqlx::PgPool,
+    identity: &Identity,
+) -> sqlx::Result<Vec<[u8; 32]>> {
+    sqlx::query_scalar(
+        "SELECT wallet_id FROM wallet_signers
+         WHERE signing_key = $1 AND encryption_key = $2 AND join_signature IS NOT NULL",
+    )
+    .bind(identity.signing)
+    .bind(identity.encryption)
+    .fetch_all(pool)
+    .await
 }
 
 /// Load complete rosters in manifest order for the selected wallets.

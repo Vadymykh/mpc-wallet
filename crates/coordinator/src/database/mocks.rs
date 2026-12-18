@@ -15,7 +15,8 @@ mockall::mock! {
     }
     #[async_trait]
     impl TransactionHistory for Database {
-        async fn get_transactions(&self, wallet_ids: &[WalletId]) -> Result<Vec<TransactionState>>;
+    /// Read selected requests in durable queue order, including a just-completed result.
+    async fn get_tx_requests(&self, wallet_id: WalletId, requests: &[RequestId]) -> Result<Vec<TransactionState>>;
     }
     #[async_trait]
     impl TransactionSigning for Database {
@@ -44,6 +45,7 @@ mockall::mock! {
     }
     #[async_trait]
     impl WalletDiscovery for Database {
+        async fn get_joined_wallet_ids(&self, identity: &Identity) -> Result<Vec<WalletId>>;
         async fn get_user_snapshot(&self, identity: &Identity) -> Result<UserSnapshot>;
         async fn get_wallet(&self, wallet_id: WalletId) -> Result<Option<WalletState>>;
     }

@@ -21,14 +21,16 @@ pub(crate) struct RequestRow {
 pub(crate) async fn list(
     connection: &mut PgConnection,
     wallet_ids: &[[u8; 32]],
+    requests: Option<&[[u8; 32]]>,
 ) -> sqlx::Result<Vec<RequestRow>> {
     sqlx::query_as(
         "SELECT wallet_id, id, digest, payload, signature
          FROM signing_requests
-         WHERE wallet_id = ANY($1)
+         WHERE wallet_id = ANY($1) AND ($2::bytea[] IS NULL OR id = ANY($2))
          ORDER BY wallet_id, queue_position",
     )
     .bind(wallet_ids)
+    .bind(requests)
     .fetch_all(connection)
     .await
 }
@@ -68,7 +70,7 @@ pub(crate) async fn initialize_or_lock(
     Ok(existing_request_without_signature.is_some())
 }
 
-/// Only the first completion may store a signature.
+/// An identical retry preserves the original signature and completion time.
 pub(crate) async fn complete(
     pool: &sqlx::PgPool,
     wallet_id: WalletId,
@@ -76,8 +78,8 @@ pub(crate) async fn complete(
     signature: [u8; 65],
 ) -> sqlx::Result<bool> {
     let result = sqlx::query(
-        "UPDATE signing_requests SET signature = $3, signed_at = now()
-         WHERE wallet_id = $1 AND id = $2 AND signature IS NULL",
+        "UPDATE signing_requests SET signature = $3, signed_at = COALESCE(signed_at, now())
+         WHERE wallet_id = $1 AND id = $2 AND (signature IS NULL OR signature = $3)",
     )
     .bind(wallet_id.0)
     .bind(request_id.0)

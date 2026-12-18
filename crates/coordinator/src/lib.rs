@@ -12,16 +12,13 @@ use protocol::{MPC_ROUTE_SUFFIX, WALLET_ROUTE};
 use registry::Registry;
 use std::sync::Arc;
 use tokio::net::TcpListener;
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 /// One coordinator and the tasks that must finish before it exits.
 pub struct Coordinator {
     /// Both WebSocket routes share one registry.
     router: Router,
-    /// Stop active connections and prevent further attempts.
-    shutdown: CancellationToken,
-    /// Axum does not wait for upgraded WebSockets or MPC monitors.
-    tasks: TaskTracker,
+    /// Shared shutdown signal and task tracking for upgraded sockets.
+    registry: Arc<Registry>,
 }
 
 impl Coordinator {
@@ -29,8 +26,7 @@ impl Coordinator {
     pub async fn start(database: Arc<dyn Database>) -> anyhow::Result<Self> {
         let registry = Registry::start(database).await?;
         Ok(Self {
-            shutdown: registry.shutdown.clone(),
-            tasks: registry.tasks.clone(),
+            registry: registry.clone(),
             router: Router::new()
                 .route(WALLET_ROUTE, get(connection::wallet::upgrade))
                 .route(
@@ -47,7 +43,7 @@ impl Coordinator {
         listener: TcpListener,
         signal: impl Future<Output = ()> + Send + 'static,
     ) -> std::io::Result<()> {
-        let shutdown = self.shutdown.clone();
+        let shutdown = self.registry.shutdown.clone();
         let result = axum::serve(listener, self.router)
             .with_graceful_shutdown(async move {
                 signal.await;
@@ -55,9 +51,9 @@ impl Coordinator {
                 shutdown.cancel();
             })
             .await;
-        self.shutdown.cancel();
-        self.tasks.close();
-        self.tasks.wait().await;
+        self.registry.shutdown.cancel();
+        self.registry.tasks.close();
+        self.registry.tasks.wait().await;
         result
     }
 }

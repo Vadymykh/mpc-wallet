@@ -1,28 +1,22 @@
-//! Wallet membership, signed approvals and connection-scoped readiness.
+//! Connection readiness and MPC selection over committed wallet data.
 #[cfg(test)]
 pub(crate) mod tests;
 
-mod transaction;
-use anyhow::{Result, ensure};
 use protocol::{
-    Identity, Manifest, RequestId, SigningContext,
-    workflow::{Consent, Event, SigningRequest, WalletState, WalletStatus},
+    RequestId, SigningContext,
+    workflow::{TransactionState, TransactionStatus, WalletState, WalletStatus},
 };
-use std::collections::HashSet;
-use transaction::QueuedTransaction;
+use std::collections::{BTreeSet, HashMap};
 
-/// Creation and signing state for one independent wallet.
-pub(super) struct Wallet {
-    /// Immutable configuration and signer order.
-    manifest: Manifest,
-    /// Current creation phase.
-    status: WalletStatus,
-    /// Creation approvals retained across reconnects.
-    creation_consents: Vec<Consent>,
-    /// Connection-scoped creation readiness.
-    ready_members: HashSet<u16>,
-    /// Pending and completed requests in arrival order.
-    queue: Vec<QueuedTransaction>,
+/// Only live readiness and the current attempt outlast a command.
+#[derive(Default)]
+pub(super) struct WalletRuntime {
+    /// Members who joined on their current connection.
+    pub creation_ready: BTreeSet<u16>,
+    /// Request IDs with ready signers. The active request stays until completion.
+    pub signing_ready: HashMap<RequestId, BTreeSet<u16>>,
+    /// Blocks further scheduling until the outcome is committed.
+    pub active: Option<Attempt>,
 }
 
 /// The wallet operation selected for the next MPC session.
@@ -33,215 +27,104 @@ pub(super) enum Attempt {
     Signing {
         /// Public request identifier for this attempt.
         transaction_id: RequestId,
-        /// Position in the append-only queue.
-        queue_index: usize,
         /// Fresh nonce and selected quorum.
         context: SigningContext,
     },
 }
 
 /// Public output agreed on by all MPC session participants in a successful attempt.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AttemptResult {
     /// Wallet key confirmed after each signer stored its share.
-    PublicKey(Vec<u8>),
+    PublicKey([u8; 33]),
     /// Verified compact signature with Ethereum recovery parity appended.
-    Signature(Vec<u8>),
+    Signature([u8; 65]),
 }
 
-impl Wallet {
-    /// Start with an empty membership list, even for signers in the manifest.
-    pub(super) fn new(manifest: Manifest) -> Self {
-        Self {
-            manifest,
-            status: WalletStatus::Pending,
-            creation_consents: vec![],
-            ready_members: HashSet::new(),
-            queue: vec![],
+impl WalletRuntime {
+    /// Retire the wallet after the last participant and attempt leave.
+    pub fn idle(&self) -> bool {
+        self.creation_ready.is_empty() && self.signing_ready.is_empty() && self.active.is_none()
+    }
+
+    /// An active signing request cannot accept new approvals.
+    pub fn signing(&self, id: RequestId) -> bool {
+        matches!(&self.active, Some(Attempt::Signing { transaction_id, .. }) if *transaction_id == id)
+    }
+
+    /// Merge volatile state into a committed transaction before publication.
+    pub fn update_tx_connection_state(&self, tx: &mut TransactionState) {
+        if !matches!(tx.status, TransactionStatus::Pending) {
+            return;
         }
-    }
-
-    /// Only signers in the manifest may preview a wallet.
-    pub(super) fn preview(&self, identity: &Identity) -> Option<Event> {
-        self.manifest
-            .signers
-            .contains(identity)
-            .then(|| Event::Preview(self.snapshot()))
-    }
-
-    /// Include queued and completed transactions only after explicit opt-in.
-    pub(super) fn append_snapshot(&self, identity: &Identity, events: &mut Vec<Event>) {
-        if self.member_index(identity).is_some() {
-            events.push(Event::WalletUpdated(self.snapshot()));
-            events.extend(
-                self.queue
-                    .iter()
-                    .map(|entry| Event::Transaction(entry.transaction().clone())),
-            );
+        if let Some(ready) = self.signing_ready.get(&tx.request.id) {
+            tx.ready.clone_from(ready);
         }
-    }
-
-    /// Resolve joined indices to the complete identities entitled to updates.
-    pub(super) fn members(&self) -> impl Iterator<Item = &Identity> {
-        self.joined_indices()
-            .map(|index| &self.manifest.signers[usize::from(index)])
-    }
-
-    /// Membership follows the order of first consent across reconnects.
-    fn joined_indices(&self) -> impl Iterator<Item = u16> + '_ {
-        self.creation_consents
-            .iter()
-            .map(|consent| consent.wallet_index)
-    }
-
-    /// Expose membership without including signed creation consents.
-    fn snapshot(&self) -> WalletState {
-        WalletState {
-            manifest: self.manifest.clone(),
-            joined: self.joined_indices().collect(),
-            status: self.status.clone(),
-        }
-    }
-
-    /// Resolve a full identity only after explicit opt-in.
-    fn member_index(&self, identity: &Identity) -> Option<u16> {
-        let wallet_index = identity.index_in(&self.manifest.signers).ok()?;
-        self.joined_indices().find(|&index| index == wallet_index)
-    }
-
-    /// A repeated join restores readiness without duplicating consent.
-    pub(super) fn join(&mut self, consent: Consent) -> Event {
-        if self.status == WalletStatus::Pending {
-            self.ready_members.insert(consent.wallet_index);
-        }
-        if !self
-            .joined_indices()
-            .any(|index| index == consent.wallet_index)
+        if let Some(Attempt::Signing {
+            transaction_id,
+            context,
+        }) = &self.active
+            && *transaction_id == tx.request.id
         {
-            self.creation_consents.push(consent);
+            tx.status = TransactionStatus::Signing(context.clone());
         }
-        Event::WalletUpdated(self.snapshot())
     }
 
-    /// Apply a verified approval after checking membership and wallet state.
-    pub(super) fn approve_transaction(
-        &mut self,
-        identity: &Identity,
-        request: SigningRequest,
-        consent: Consent,
-    ) -> Result<Event> {
-        ensure!(
-            matches!(self.status, WalletStatus::Created { .. }),
-            "wallet not created"
-        );
-        ensure!(
-            self.member_index(identity) == Some(consent.wallet_index),
-            "not joined"
-        );
-
-        let entry = match self
-            .queue
-            .iter()
-            .position(|entry| entry.transaction().request.id == request.id)
-        {
-            Some(queue_index) => {
-                let entry = &mut self.queue[queue_index];
-                ensure!(
-                    entry.transaction().request == request,
-                    "transaction changed"
-                );
-                entry
+    /// Remove a disconnected participant and identify transactions needing updates.
+    pub fn clear_signer_readiness(&mut self, index: u16) -> Vec<RequestId> {
+        self.creation_ready.remove(&index);
+        let mut changed = vec![];
+        self.signing_ready.retain(|id, ready| {
+            if ready.remove(&index) {
+                changed.push(*id);
             }
-            None => {
-                self.queue
-                    .push(QueuedTransaction::new(self.manifest.wallet_id, request));
-                self.queue.last_mut().expect("just inserted")
-            }
-        };
-        entry.record_approval(consent)?;
-        Ok(Event::Transaction(entry.transaction().clone()))
+            !ready.is_empty()
+                || matches!(&self.active, Some(Attempt::Signing { transaction_id, .. }) if transaction_id == id)
+        });
+        changed
     }
 
-    /// Readiness expires with the connection, while membership and approvals persist.
-    pub(super) fn disconnect(&mut self, identity: &Identity) -> Vec<Event> {
-        let mut updates = vec![];
-        if let Some(wallet_index) = self.member_index(identity) {
-            self.ready_members.remove(&wallet_index);
-            for entry in &mut self.queue {
-                if entry.disconnect(wallet_index) {
-                    updates.push(Event::Transaction(entry.transaction().clone()));
-                }
-            }
+    /// Select the first eligible request in database order, using first approval order for quorum.
+    pub fn plan_mpc_attempt(
+        &self,
+        state: &WalletState,
+        requests: &[TransactionState],
+    ) -> Option<Attempt> {
+        if self.active.is_some() {
+            return None;
         }
-        updates
-    }
-
-    /// The immutable wallet configuration used for every attempt.
-    pub(super) fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-
-    /// Select work without changing state until session preparation succeeds.
-    pub(super) fn next_attempt(&self) -> Option<Attempt> {
-        match &self.status {
-            WalletStatus::Pending if self.ready_members.len() == self.manifest.signers.len() => {
+        match &state.status {
+            WalletStatus::Pending if self.creation_ready.len() == state.manifest.signers.len() => {
                 Some(Attempt::Creation)
             }
-            WalletStatus::Created { public_key }
-                if !self.queue.iter().any(QueuedTransaction::is_signing) =>
-            {
-                let threshold = usize::from(self.manifest.threshold);
-                self.queue
+            WalletStatus::Created { public_key } => {
+                let threshold = usize::from(state.manifest.threshold);
+                let tx = requests.iter().find(|tx| {
+                    matches!(tx.status, TransactionStatus::Pending)
+                        && self
+                            .signing_ready
+                            .get(&tx.request.id)
+                            .is_some_and(|ready| ready.len() >= threshold)
+                })?;
+                let ready = &self.signing_ready[&tx.request.id];
+                let wallet_indices = tx
+                    .approvals
                     .iter()
-                    .enumerate()
-                    .find_map(|(queue_index, entry)| {
-                        let context = entry.plan_signing(threshold, public_key)?;
-                        Some(Attempt::Signing {
-                            transaction_id: entry.transaction().request.id,
-                            queue_index,
-                            context,
-                        })
-                    })
+                    .map(|approval| approval.wallet_index)
+                    .filter(|index| ready.contains(index))
+                    .take(threshold)
+                    .collect();
+                Some(Attempt::Signing {
+                    transaction_id: tx.request.id,
+                    context: SigningContext {
+                        nonce: rand::random(),
+                        digest: tx.request.digest,
+                        public_key: public_key.clone(),
+                        wallet_indices,
+                    },
+                })
             }
             _ => None,
         }
-    }
-
-    /// Commit the prepared attempt before notifying wallet members.
-    pub(super) fn start_attempt(&mut self, attempt: Attempt) -> Event {
-        match attempt {
-            Attempt::Creation => {
-                self.status = WalletStatus::Creating;
-                Event::Create(self.manifest.clone(), self.creation_consents.clone())
-            }
-            Attempt::Signing {
-                queue_index,
-                context,
-                ..
-            } => Event::Transaction(self.queue[queue_index].start_signing(context)),
-        }
-    }
-
-    /// Failed creation requires a fresh wallet. Failed signing requires fresh readiness.
-    pub(super) fn finish_attempt(&mut self, result: Option<AttemptResult>) -> Event {
-        if self.status == WalletStatus::Creating {
-            self.status = match result {
-                Some(AttemptResult::PublicKey(public_key)) => WalletStatus::Created { public_key },
-                None => WalletStatus::Failed,
-                _ => unreachable!("creation cannot produce a signature"),
-            };
-            return Event::WalletUpdated(self.snapshot());
-        }
-        let entry = self
-            .queue
-            .iter_mut()
-            .find(|entry| entry.is_signing())
-            .expect("active signing");
-        let signature = match result {
-            Some(AttemptResult::Signature(signature)) => Some(signature),
-            None => None,
-            _ => unreachable!("signing cannot produce a public key"),
-        };
-        Event::Transaction(entry.finish_signing(signature))
     }
 }
