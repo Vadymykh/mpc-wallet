@@ -32,6 +32,11 @@ impl PostgresDatabase {
         sqlx::migrate!().run(&pool).await?;
         Ok(Self { pool })
     }
+
+    /// Release PostgreSQL connections after all coordinator tasks have stopped.
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
 }
 
 impl Database for PostgresDatabase {}

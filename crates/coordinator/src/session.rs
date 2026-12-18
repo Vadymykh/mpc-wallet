@@ -12,10 +12,13 @@ use protocol::{
     Destination, Envelope, Identity, Manifest, Payload, Phase, ServerMessage, SessionPurpose,
 };
 use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 use tracing::{Span, info, warn};
 
 /// Coordinator state for one wallet session. Vectors use session indices.
 pub(super) struct Session {
+    /// Interrupt stalled participant I/O on abort or coordinator shutdown.
+    pub(super) cancellation: CancellationToken,
     /// Public identities in session order.
     signers: Vec<Identity>,
     /// Session commitment used to verify that incoming envelopes belong to this attempt.
@@ -87,6 +90,7 @@ impl Session {
         wallet: &Manifest,
         attempt: &Attempt,
         result_sender: oneshot::Sender<AttemptResult>,
+        cancellation: CancellationToken,
     ) -> Result<Self> {
         let span = Span::current();
         let purpose = match attempt {
@@ -110,6 +114,7 @@ impl Session {
         span.record("session_id", hex::encode(commitment));
         info!(phase = %"Joining", "Phase started");
         Ok(Self {
+            cancellation,
             signers,
             commitment,
             purpose,
@@ -147,7 +152,7 @@ impl Session {
             };
             info!(parent: &state.span, phase = %"Joining", "Phase completed");
             if let Err(error) = state.start_phase(phase) {
-                state.abort();
+                state.abort(&self.cancellation);
                 return Err(error);
             }
         }
@@ -210,7 +215,7 @@ impl Session {
 
     /// Stop accepting messages from any connection to this attempt.
     pub(super) async fn abort(&self) {
-        self.state.lock().await.abort();
+        self.state.lock().await.abort(&self.cancellation);
     }
 
     /// Keep the replay check and dispatch atomic after cryptographic verification.
@@ -233,9 +238,8 @@ impl Session {
 }
 
 impl SessionState {
-    /// Marks an unfinished session as aborted and tries to notify each connected signer
-    /// before closing its outbound queue.
-    fn abort(&mut self) {
+    /// Close all participant queues and signal failure to the monitor.
+    fn abort(&mut self, cancellation: &CancellationToken) {
         let phase = match self.status {
             SessionStatus::Joining => "Joining".to_owned(),
             SessionStatus::Running(phase) => format!("{phase:?}"),
@@ -243,14 +247,9 @@ impl SessionState {
         };
         warn!(parent: &self.span, %phase, "Phase aborted");
         self.status = SessionStatus::Aborted;
+        cancellation.cancel();
         self.result_sender.take();
-        for sender in self
-            .participants
-            .iter_mut()
-            .filter_map(|participant| participant.sender.take())
-        {
-            let _ = sender.try_send(ServerMessage::Error("wallet session aborted".into()));
-        }
+        self.participants.clear();
     }
 
     /// Start key generation only after all participants finish auxiliary generation.

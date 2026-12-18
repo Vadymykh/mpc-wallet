@@ -10,21 +10,23 @@ use protocol::{
     Identity,
     workflow::{Command, Event, Login},
 };
-use tokio::sync::broadcast;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 /// Keep a wallet connection open across creation and signing attempts.
 pub(crate) async fn upgrade(State(registry): State<Registry>, ws: WebSocketUpgrade) -> Response {
-    bounded(ws).on_upgrade(move |socket| serve(socket, registry, run))
+    let task = registry.tasks.token();
+    bounded(ws).on_upgrade(move |socket| serve(socket, registry, task, run))
 }
 
 /// Authenticate and subscribe before sending the wallet snapshot.
 async fn run(socket: &mut WebSocket, registry: &Registry) -> Result<()> {
-    let (challenge, login) = request_proof::<Login>(socket).await?;
+    let (challenge, login) = request_proof::<Login>(socket, &registry.shutdown).await?;
     login.verify(challenge)?;
     let identity = login.identity;
-    let (sender, events) = broadcast::channel(64);
-    let snapshot = registry.subscribe(&identity, sender).await?;
-    let result = exchange_events(socket, registry, &identity, snapshot, events).await;
+    let cancellation = registry.shutdown.child_token();
+    let (snapshot, events) = registry.subscribe(&identity, cancellation.clone()).await?;
+    let result = exchange_events(socket, registry, &identity, snapshot, events, cancellation).await;
     registry.disconnect(&identity).await;
     result
 }
@@ -35,22 +37,34 @@ async fn exchange_events(
     registry: &Registry,
     identity: &Identity,
     snapshot: Vec<Event>,
-    mut events: broadcast::Receiver<Event>,
+    mut events: mpsc::Receiver<Event>,
+    cancellation: CancellationToken,
 ) -> Result<()> {
-    for event in snapshot {
-        send(socket, &event).await?;
-    }
-    send(socket, &Event::Synced).await?;
-    loop {
+    for event in snapshot.into_iter().chain([Event::Synced]) {
         tokio::select! {
-            event = events.recv() => send(socket, &event?).await?,
+            biased;
+            _ = cancellation.cancelled() => return Ok(()),
+            result = send(socket, &event) => result?,
+        }
+    }
+    loop {
+        let event = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Ok(()),
+            event = events.recv() => {
+                let Some(event) = event else { return Ok(()) };
+                event
+            }
             command = receive::<Command>(socket) => {
-                let command = command?;
-                let result = registry.apply_command(identity, command).await;
-                if let Err(error) = result {
-                    send(socket, &Event::Error(error.to_string())).await?;
+                match registry.apply_command(identity, command?).await {
+                    Ok(()) => continue,
+                    Err(error) => Event::Error(error.to_string()),
                 }
             }
+        };
+        tokio::select! {
+            _ = cancellation.cancelled() => return Ok(()),
+            result = send(socket, &event) => result?,
         }
     }
 }

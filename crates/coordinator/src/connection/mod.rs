@@ -11,6 +11,7 @@ use axum::extract::{
 use protocol::{MAX_FRAME, ServerMessage};
 use rand::{RngCore, rngs::OsRng};
 use std::time::Duration;
+use tokio_util::{sync::CancellationToken, task::task_tracker::TaskTrackerToken};
 
 /// Limit both individual frames and reassembled messages.
 fn bounded(ws: WebSocketUpgrade) -> WebSocketUpgrade {
@@ -21,28 +22,36 @@ fn bounded(ws: WebSocketUpgrade) -> WebSocketUpgrade {
 async fn serve(
     mut socket: WebSocket,
     registry: Registry,
+    _task: TaskTrackerToken,
     handler: impl AsyncFnOnce(&mut WebSocket, &Registry) -> Result<()>,
 ) {
-    if let Err(error) = handler(&mut socket, &registry).await {
-        let _ = tokio::time::timeout(
-            Duration::from_secs(2),
-            send(&mut socket, &ServerMessage::Error(error.to_string())),
-        )
-        .await;
-    }
+    let result = handler(&mut socket, &registry).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        if let Err(error) = result
+            && !registry.shutdown.is_cancelled()
+        {
+            let _ = send(&mut socket, &ServerMessage::Error(error.to_string())).await;
+        }
+        let _ = socket.send(Message::Close(None)).await;
+    })
+    .await;
 }
 
 /// Require a fresh challenge response within the connection deadline.
 async fn request_proof<T: serde::de::DeserializeOwned>(
     socket: &mut WebSocket,
+    shutdown: &CancellationToken,
 ) -> Result<([u8; 32], T)> {
     let mut challenge = [0; 32];
     OsRng.try_fill_bytes(&mut challenge)?;
-    let response = tokio::time::timeout(Duration::from_secs(10), async {
-        send(socket, &ServerMessage::Challenge(challenge)).await?;
-        receive(socket).await
-    })
-    .await??;
+    let response = tokio::select! {
+        _ = shutdown.cancelled() => bail!("coordinator shutting down"),
+        _ = tokio::time::sleep(Duration::from_secs(10)) => bail!("authentication timed out"),
+        result = async {
+            send(socket, &ServerMessage::Challenge(challenge)).await?;
+            receive(socket).await
+        } => result?,
+    };
     Ok((challenge, response))
 }
 

@@ -21,12 +21,34 @@ async fn main() -> Result<()> {
         .parse()?;
     let url = std::env::var("COORDINATOR_DATABASE_URL")
         .context("COORDINATOR_DATABASE_URL is required")?;
-    let database = PostgresDatabase::connect(&url)
-        .await
-        .context("initializing coordinator database")?;
-    let app = coordinator::app(Arc::new(database)).await?;
+    let database = Arc::new(
+        PostgresDatabase::connect(&url)
+            .await
+            .context("initializing coordinator database")?,
+    );
+    let coordinator = coordinator::Coordinator::start(database.clone()).await?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!("Coordinator listening on {}", listener.local_addr()?);
-    axum::serve(listener, app).await?;
+    let result = coordinator.serve(listener, shutdown_signal()).await;
+    database.close().await;
+    result?;
     Ok(())
+}
+
+/// Handle interactive shutdown and service termination on Unix.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    let terminate = async {
+        use tokio::signal::unix::{SignalKind, signal};
+        signal(SignalKind::terminate())
+            .expect("register SIGTERM handler")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => result.expect("register Ctrl+C handler"),
+        _ = terminate => {}
+    }
 }

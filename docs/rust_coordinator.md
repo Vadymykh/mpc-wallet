@@ -9,6 +9,18 @@ one active coordinator per database. Startup connects, runs migrations and
 marks interrupted creations as failed before binding the socket. Any error
 stops startup. This phase does not yet persist new wallet or signing commands.
 
+## Shutdown
+
+Ctrl+C or Unix SIGTERM stops the listener and cancels active connections.
+The coordinator aborts unfinished MPC attempts, processes any results already
+confirmed, waits for WebSocket handlers and attempt monitors, then closes
+the PostgreSQL pool. Wallet and transaction state remains in memory and is
+lost on exit.
+
+Each wallet connection has a bounded queue of 64 events. A full queue
+disconnects that signer so it can reconnect for a fresh snapshot. Other
+connections continue without waiting for the slow socket.
+
 ## Authenticated wallet connection
 
 At `/v1/wallets/ws` a fresh challenge authenticates the Ed25519 and X25519 public identity. Each identity has one live wallet connection. A snapshot of joined wallets and transactions ends with `Synced`. Later events carry the same state. Disconnecting clears readiness and preserves membership and approvals until server shutdown.

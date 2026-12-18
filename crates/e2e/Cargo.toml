@@ -19,7 +19,6 @@ required-features = ["database-tests"]
 alloy-consensus = "1"
 alloy-primitives = "1"
 serde_json.workspace = true
-axum.workspace = true
 hex.workspace = true
 anyhow.workspace = true
 coordinator.workspace = true

@@ -9,12 +9,17 @@ use protocol::{
     workflow::{Command, ConsentScope, Event},
 };
 use std::{collections::HashMap, sync::Arc};
-use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
+use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 /// Wallet changes take online access first, then one wallet, then the session map.
 /// Subscription and disconnect take exclusive online access for a consistent snapshot.
 #[derive(Clone)]
 pub(super) struct Registry {
+    /// Root signal for all connections and active attempts.
+    pub(super) shutdown: CancellationToken,
+    /// Tracks upgraded sockets and background attempt monitors.
+    pub(super) tasks: TaskTracker,
     /// Shared persistence for startup recovery and wallet operations.
     database: Arc<dyn Database>,
     /// Wallets remain registered for the coordinator's lifetime.
@@ -41,13 +46,26 @@ struct ConnectedSigner {
     /// Both public keys covered by the login signature.
     identity: Identity,
     /// Updates queued for this connection.
-    events: broadcast::Sender<Event>,
+    events: mpsc::Sender<Event>,
+    /// Cancel only this connection if it cannot keep up.
+    cancellation: CancellationToken,
+}
+
+impl ConnectedSigner {
+    /// A missed event requires a fresh snapshot. Never wait while holding wallet locks.
+    fn send(&self, event: Event) {
+        if self.events.try_send(event).is_err() {
+            self.cancellation.cancel();
+        }
+    }
 }
 
 impl Registry {
     /// Recover interrupted creation attempts before exposing any routes.
     pub(super) async fn start(database: Arc<dyn Database>) -> Result<Self> {
         let registry = Self {
+            shutdown: CancellationToken::new(),
+            tasks: TaskTracker::new(),
             database,
             wallets: Default::default(),
             sessions: Default::default(),
@@ -78,8 +96,9 @@ impl Registry {
     pub async fn subscribe(
         &self,
         identity: &Identity,
-        events: broadcast::Sender<Event>,
-    ) -> Result<Vec<Event>> {
+        cancellation: CancellationToken,
+    ) -> Result<(Vec<Event>, mpsc::Receiver<Event>)> {
+        let (events, receiver) = mpsc::channel(64);
         let mut online = self.online.write().await;
         ensure!(!online.contains_key(&identity.signing), "already connected");
         let mut snapshot = Vec::new();
@@ -91,9 +110,10 @@ impl Registry {
             ConnectedSigner {
                 identity: identity.clone(),
                 events,
+                cancellation,
             },
         );
-        Ok(snapshot)
+        Ok((snapshot, receiver))
     }
 
     /// Release readiness before the same signer can reconnect.
@@ -120,7 +140,7 @@ impl Registry {
                     .await
                     .preview(identity)
                     .context("unknown wallet")?;
-                let _ = online[&identity.signing].events.send(preview);
+                online[&identity.signing].send(preview);
                 return Ok(());
             }
             Command::JoinWallet { manifest, consent } => {
@@ -194,11 +214,18 @@ impl Registry {
             return Ok(None);
         };
         let (result_sender, completion) = oneshot::channel();
-        let session = Arc::new(Session::new(wallet.manifest(), &attempt, result_sender)?);
-        self.sessions
-            .write()
-            .await
-            .insert(session.commitment, session.clone());
+        let session = Arc::new(Session::new(
+            wallet.manifest(),
+            &attempt,
+            result_sender,
+            self.shutdown.child_token(),
+        )?);
+        let mut sessions = self.sessions.write().await;
+        if self.shutdown.is_cancelled() {
+            return Ok(None);
+        }
+        sessions.insert(session.commitment, session.clone());
+        drop(sessions);
         let event = wallet.start_attempt(attempt);
         notify_members(online, wallet, event);
         Ok(Some(ScheduledAttempt {
@@ -210,17 +237,20 @@ impl Registry {
     /// Wait without locks and advance this wallet's queue until it becomes idle.
     fn monitor(&self, wallet: Arc<Mutex<Wallet>>, mut attempt: ScheduledAttempt) {
         let registry = self.clone();
-        tokio::spawn(async move {
+        self.tasks.spawn(async move {
             loop {
                 let ScheduledAttempt {
                     session,
-                    completion,
+                    mut completion,
                 } = attempt;
-                let result = tokio::time::timeout(MPC_TIMEOUT, completion)
-                    .await
-                    .ok()
-                    .and_then(Result::ok);
-                session.abort().await;
+                let result = tokio::select! {
+                    result = &mut completion => result.ok(),
+                    _ = registry.shutdown.run_until_cancelled(tokio::time::sleep(MPC_TIMEOUT)) => {
+                        // Abort under the session lock, preserving any result confirmed concurrently.
+                        session.abort().await;
+                        completion.await.ok()
+                    }
+                };
                 registry.sessions.write().await.remove(&session.commitment);
                 let online = registry.online.read().await;
                 let mut wallet = wallet.lock().await;
@@ -250,7 +280,7 @@ fn notify_members(online: &Online, wallet: &Wallet, event: Event) {
             .get(&identity.signing)
             .filter(|signer| &signer.identity == identity)
         {
-            let _ = signer.events.send(event.clone());
+            signer.send(event.clone());
         }
     }
 }
@@ -273,6 +303,28 @@ mod tests {
             })
             .collect()
     }
+
+    /// A full wallet queue cancels only that signer, without blocking the publisher.
+    #[test]
+    fn slow_signer_must_reconnect() -> Result<()> {
+        let shutdown = CancellationToken::new();
+        let (events, _receiver) = mpsc::channel(1);
+        let signer = ConnectedSigner {
+            identity: wallet_with_two_ready_requests()?
+                .manifest()
+                .signer(0)?
+                .clone(),
+            events,
+            cancellation: shutdown.child_token(),
+        };
+        signer.send(Event::Synced);
+        assert!(!signer.cancellation.is_cancelled());
+        signer.send(Event::Synced);
+        assert!(signer.cancellation.is_cancelled());
+        assert!(!shutdown.is_cancelled());
+        Ok(())
+    }
+
     /// Exercise the scheduler independently of expensive distributed key generation.
     #[tokio::test]
     async fn aborting_the_active_attempt_releases_the_next_request() -> Result<()> {
@@ -327,6 +379,8 @@ mod tests {
             }
         })
         .await?;
+
+        registry.shutdown.cancel();
         Ok(())
     }
 }
