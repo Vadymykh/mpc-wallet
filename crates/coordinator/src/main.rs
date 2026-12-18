@@ -5,9 +5,15 @@ use coordinator::database::PostgresDatabase;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+/// Load optional environment defaults before Tokio starts worker threads.
+fn main() -> Result<()> {
+    dotenvy::dotenv().ok();
+    run()
+}
+
 /// Serve both WebSocket routes on the supplied address, defaulting to loopback.
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run() -> Result<()> {
     let filter = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing::Level::INFO.into())
         .from_env_lossy();

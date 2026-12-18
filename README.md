@@ -45,11 +45,21 @@ interrupted wallet creations as failed before binding the listener. Membership,
 approvals and completed results survive restarts. Participants must renew
 readiness by joining or approving again before pending work can start.
 
-Start the loopback coordinator in one terminal.
+For local development, run these commands from the repository root. Copy
+the example only on first setup.
 
 ```sh
+cp -i .env.example .env
+docker compose up -d --wait
 cargo run --release -p coordinator
 ```
+
+The coordinator loads `.env` from the working directory or its ancestors.
+Existing environment variables take precedence.
+
+PostgreSQL listens on `127.0.0.1:15432` and the coordinator on
+`127.0.0.1:8080`. Stop the coordinator with Ctrl+C, then run
+`docker compose down`. The named volume retains development data.
 
 Create three separate signer identities. Each command prompts for a local passphrase. The redirected JSON contains only public keys.
 

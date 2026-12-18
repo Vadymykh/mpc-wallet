@@ -461,7 +461,13 @@ impl Registry {
                     None => CreationOutcome::Failed,
                     _ => unreachable!("creation cannot produce a signature"),
                 };
+                let created = matches!(outcome, CreationOutcome::Created { .. });
                 self.database.finish_wallet_creation(id, outcome).await?;
+                if created {
+                    tracing::info!(wallet_id = %hex::encode(id.0), "Wallet created");
+                } else {
+                    tracing::warn!(wallet_id = %hex::encode(id.0), "Wallet creation failed");
+                }
                 let state = self.load_wallet_state(id).await?;
                 let event = Event::WalletUpdated(state.clone());
                 (state, event)

@@ -18,7 +18,7 @@ async fn abort_releases_next_request() -> Result<()> {
         let state = state.clone();
         move |_| Ok(Some(state.clone()))
     });
-    database.expect_get_requests().returning(move |_, ids| {
+    database.expect_get_tx_requests().returning(move |_, ids| {
         Ok(rows
             .iter()
             .filter(|tx| ids.contains(&tx.request.id))

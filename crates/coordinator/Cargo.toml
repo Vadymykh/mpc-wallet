@@ -10,6 +10,7 @@ database-tests = []
 [dependencies]
 rand.workspace = true
 anyhow.workspace = true
+dotenvy.workspace = true
 axum.workspace = true
 hex.workspace = true
 protocol.workspace = true

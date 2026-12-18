@@ -1138,6 +1138,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "dotenvy",
  "hex",
  "mockall",
  "protocol",
