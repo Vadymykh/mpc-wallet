@@ -6,7 +6,8 @@ use crate::{LocalIdentity, PublicWallet, wallet::StoredWallet};
 use anyhow::{Context, Result};
 use cggmp24::{
     ExecutionId, KeyShare, PregeneratedPrimes,
-    suite::{Secp256k1, SecurityLevel128},
+    backend::Integer,
+    suite::{Secp256k1, SecurityLevel, SecurityLevel128},
 };
 use protocol::{MPC_TIMEOUT, Manifest, Phase, SessionPurpose, ethereum_address};
 use rand::rngs::OsRng;
@@ -30,13 +31,16 @@ pub(crate) async fn create_wallet(
     let commitment = context.commitment();
     StoredWallet::reserve_creation(directory, manifest.wallet_id, password)?;
 
-    // Generate safe primes off the async executor while the signers connect.
-    let primes = tokio::task::spawn_blocking(|| {
-        PregeneratedPrimes::<SecurityLevel128>::generate(&mut OsRng)
-    });
+    // Start all four independent searches before connecting to the coordinator.
+    let searches = [(); 4].map(|_| tokio::task::spawn_blocking(generate_safe_prime));
     tokio::time::timeout(MPC_TIMEOUT + Duration::from_secs(15), async {
         let mut session = session::Session::connect(url, &context).await?;
         session.wait_for_phase(Phase::Auxiliary).await?;
+        let [first, second, third, fourth] = searches;
+        let (a, b, c, d) =
+            tokio::try_join!(first, second, third, fourth).context("safe prime worker failed")?;
+        let primes = PregeneratedPrimes::<SecurityLevel128>::try_from([a?, b?, c?, d?])
+            .map_err(|_| anyhow::anyhow!("invalid CGGMP24 prime set"))?;
         let signer_count = manifest.signers.len() as u16;
         let mut rng = OsRng;
         let auxiliary_execution_id = execution_id(commitment, b"auxiliary");
@@ -46,7 +50,7 @@ pub(crate) async fn create_wallet(
             ExecutionId::new(&auxiliary_execution_id),
             wallet_index,
             signer_count,
-            primes.await?,
+            primes,
         )
         .start(&mut rng, session.party(Phase::Auxiliary))
         .await
@@ -78,4 +82,10 @@ pub(crate) async fn create_wallet(
     })
     .await
     .context("wallet creation timed out")?
+}
+
+/// Generate one fresh safe prime using independent OS randomness on a blocking thread.
+fn generate_safe_prime() -> Result<Integer> {
+    Integer::generate_safe_prime(&mut OsRng, SecurityLevel128::RSA_PRIME_BITLEN)
+        .map_err(|_| anyhow::anyhow!("safe prime generation failed"))
 }

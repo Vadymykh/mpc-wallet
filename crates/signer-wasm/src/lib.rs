@@ -19,20 +19,47 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 pub struct Primes(PregeneratedPrimes<SecurityLevel128>);
 
-/// Generate the same set as PregeneratedPrimes::generate, reporting completed primes only.
+/// Generate one fresh safe prime with the suite's parameters.
+fn safe_prime() -> Result<Integer, JsError> {
+    Integer::generate_safe_prime(&mut OsRng, SecurityLevel128::RSA_PRIME_BITLEN)
+        .map_err(|_| JsError::new("Safe prime generation failed"))
+}
+
+/// Return an owned buffer for direct transfer to the parent creation worker.
 #[wasm_bindgen]
-pub fn generate_primes(progress: Option<js_sys::Function>) -> Result<Primes, JsError> {
-    let mut values = Vec::with_capacity(4);
-    for count in 1..=4 {
-        let prime = Integer::generate_safe_prime(&mut OsRng, SecurityLevel128::RSA_PRIME_BITLEN)
-            .map_err(|_| JsError::new("Safe prime generation failed"))?;
-        values.push(prime);
-        if let Some(callback) = &progress {
-            callback
-                .call1(&JsValue::UNDEFINED, &JsValue::from(count))
-                .map_err(|_| JsError::new("Progress callback failed"))?;
-        }
+pub fn generate_prime() -> Result<js_sys::Uint8Array, JsError> {
+    let bytes = zeroize::Zeroizing::new(safe_prime()?.to_bytes_msf());
+    Ok(js_sys::Uint8Array::from(bytes.as_slice()))
+}
+
+/// Assemble only trusted local worker outputs. Never accept network or stored inputs.
+#[wasm_bindgen]
+pub fn assemble_primes(values: Vec<js_sys::Uint8Array>) -> Result<Primes, JsError> {
+    if values.len() != 4 {
+        return Err(JsError::new("Expected four primes"));
     }
+    let mut primes = Vec::with_capacity(4);
+    for value in values {
+        let bytes = zeroize::Zeroizing::new(value.to_vec());
+        let prime = Integer::from_bytes_msf(&bytes);
+        if prime.significant_bits() != u64::from(SecurityLevel128::RSA_PRIME_BITLEN)
+            || primes.contains(&prime)
+        {
+            return Err(JsError::new("Invalid prime set"));
+        }
+        primes.push(prime);
+    }
+    prime_set(primes)
+}
+
+/// Sequential baseline for the standalone benchmark.
+#[wasm_bindgen]
+pub fn generate_primes() -> Result<Primes, JsError> {
+    prime_set((0..4).map(|_| safe_prime()).collect::<Result<_, _>>()?)
+}
+
+/// Check the suite requirements before handing primes to auxiliary generation.
+fn prime_set(values: Vec<Integer>) -> Result<Primes, JsError> {
     let primes: [Integer; 4] = values
         .try_into()
         .map_err(|_| JsError::new("Missing primes"))?;

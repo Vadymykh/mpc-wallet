@@ -1,10 +1,11 @@
 //! One disposable worker for one reviewed creation. Private material stays here.
 import { bytesToHex } from '@noble/hashes/utils.js'
-import init, { generate_primes, type Primes } from '../../wasm/signer_wasm.js'
+import init, { assemble_primes, type Primes } from '../../wasm/signer_wasm.js'
 import { reserveCreation, saveWallet, type Identity } from '../scripts/storage'
 import { encode, type Configuration, walletId } from '../wallet/protocol'
 import { authenticateCreation, type Creation } from './creation'
 import { Engine } from './engine'
+import { preparePrimes } from './primes'
 import { ethereumAddress, Receipts } from './result'
 
 /** The wallet connection authorizes start only after verifying all consents. */
@@ -31,7 +32,7 @@ self.onmessage = async ({ data }: MessageEvent<Command>) => {
   try {
     if (data.kind === 'prepare') {
       await init()
-      prepared = generate_primes((count: number) => report({ kind: 'primes', count }))
+      prepared = await preparePrimes(assemble_primes, (count) => report({ kind: 'primes', count }))
       report({ kind: 'ready' })
       return
     }

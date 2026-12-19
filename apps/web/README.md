@@ -34,7 +34,7 @@ Set `COORDINATOR_DATABASE_URL` to a dedicated development PostgreSQL database. R
 
 Copy each participant's enrollment string from their dashboard. Create a wallet, paste the other participants' strings, select the threshold and verify the keys before confirming. Share the resulting wallet ID with those participants. Each can use **Join wallet** to review and join.
 
-Each browser generates four fresh safe primes in a worker before sending `JoinWallet`. This can take several minutes. You can cancel preparation. Once joined, stay connected and unlocked until everyone finishes. If disconnected while waiting, review and rejoin to generate fresh primes.
+Each browser generates four fresh safe primes in parallel using up to four local workers before sending `JoinWallet`. This can take several minutes. You can cancel preparation. Once joined, stay connected and unlocked until everyone finishes. If disconnected while waiting, review and rejoin to generate fresh primes.
 
 After everyone joins, the coordinator starts the five-minute MPC session. TypeScript authenticates messages and encrypts private rounds with HPKE. WASM runs CGGMP24. Each participant commits an encrypted share in IndexedDB before signing a storage receipt. The address appears only after all receipts and the coordinator agree on the key. Export a fresh backup for each signer after success.
 
