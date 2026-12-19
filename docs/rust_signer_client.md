@@ -1,21 +1,57 @@
-# Rust signer client
+# Rust signer client (demo)
 
-The native Rust client runs CGGMP24 auxiliary generation and distributed key generation locally. Wallet creation requires every signer in the manifest. Signing requires exactly the configured threshold of participants.
+Signers run CGGMP24 locally. All members create the wallet. Exactly the configured threshold sign each transaction. Private shares and auxiliary material stay on each client.
+
+## Identity and signatures
+
+- Ed25519 signs connection challenges, wallet joins, transaction approvals and MPC messages.
+- HPKE uses the recipient’s X25519 public key to encrypt confidential peer messages.
+- Before signing, each client verifies the selected signers’ approvals against the locally authorized wallet ID, request ID, digest and exact JSON.
 
 ## Local storage
 
-- `identity.enc` stores the signer's private identity material.
-  - The `Ed25519` seed derives the key used to sign session joins and relay envelopes.
-  - The `X25519` private key decrypts `HPKE` messages addressed to the signer.
-- `<wallet-id>.share.enc` stores the signer's key share and auxiliary material, along with the manifest and signer index.
-- `<wallet-id>.attempt` reserves the wallet ID locally to prevent reuse.
+- `identity.enc` holds private Ed25519 and X25519 keys.
+    - The `Ed25519` seed derives the key used to sign session joins and relay envelopes.
+    - The `X25519` private key decrypts `HPKE` messages addressed to the signer.
+- `<wallet-id>.share.enc` holds the key share, auxiliary material, manifest and signer index.
+- Keep `<wallet-id>.attempt` and `<wallet-id>.<nonce>.sign` to prevent wallet ID and signing nonce reuse.
 
-The client encrypts identity and share files with `XChaCha20-Poly1305` using keys derived from the local passphrase with `Argon2`. It signs protocol message envelopes and uses `HPKE` to encrypt point-to-point round messages for their recipients.
+Argon2 derives encryption keys from the local passphrase. XChaCha20-Poly1305 protects both `.enc` files.
 
-## Interactive sessions
+## Failures and retries
 
-See the [CLI walkthrough](../README.md) for enrollment, joining and signing. The client responds to a random connection challenge using Ed25519. It synchronizes only explicitly joined wallets and keeps readiness local to that connection.
+- After a disconnect or coordinator restart, reconnect and repeat `join` or `approve` for pending work. Membership and approvals persist, but readiness expires.
+- After failed creation, use a fresh wallet nonce. After a crash, check for an existing signature before retrying.
 
-Joining signs the validated wallet ID. Approving signs the same ID plus the request ID, digest and exact JSON string. Before starting an MPC attempt the client verifies the selected participants’ signed approvals against the locally authorized inputs. The encrypted share provides the signing public key and original manifest.
+## Running locally
 
-Each signing attempt reserves a fresh nonce in a local `<wallet-id>.<nonce>.sign` file. Keep these files to prevent reuse. The result contains 32-byte r, 32-byte low-s and one recovery parity byte.
+Start the [coordinator](rust_coordinator.md#running-locally). Create three identities with local passphrases and export only their public keys.
+
+```sh
+for name in alice bob carol; do
+  cargo run --release -p signer-cli -- init --directory "local/$name" > "$name.json"
+done
+```
+
+Verify both public keys with each owner over a trusted channel. Run each command in a separate terminal.
+
+```sh
+cargo run --release -p signer-cli -- connect --directory local/alice
+cargo run --release -p signer-cli -- connect --directory local/bob
+cargo run --release -p signer-cli -- connect --directory local/carol
+```
+
+### Create a 2-of-3 wallet
+
+Alice runs `create 2 random alice.json bob.json carol.json` and shares the printed wallet ID with Bob and Carol over a trusted channel.
+
+Bob and Carol each run `inspect WALLET_ID`, verify all keys and the threshold, then run `join WALLET_ID`. Confirm all three clients show the same address.
+
+### Sign a transaction
+
+**Verify the 32-byte digest independently before preparing or approving.** The CLI does not check that it matches the JSON. The coordinator sees both. Keep secrets out of the JSON object (64 KiB maximum).
+
+1. Alice runs `prepare WALLET_ID DIGEST_HEX transaction.json` to submit and approve.
+2. Bob reviews the request and runs `approve WALLET_ID REQUEST_ID`. Carol can be offline.
+
+The coordinator returns a 65-byte signature without broadcasting the transaction.
