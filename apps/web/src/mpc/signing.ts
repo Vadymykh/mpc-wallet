@@ -1,6 +1,6 @@
 import { walletId } from '../wallet/protocol'
-import type { Identity } from '../scripts/storage'
-import type { SigningSession } from '../wallet/transactions'
+import type { Identity } from '../storage/vault'
+import type { SigningSession } from '../transactions/protocol'
 import type { SigningJob } from './signing.worker'
 
 /** Own disposable signing workers for a single unlocked wallet connection. */

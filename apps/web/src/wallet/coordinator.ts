@@ -1,4 +1,4 @@
-import { reviewTransfer, signingRequest } from './eip1559.ts'
+import { reviewTransfer, signingRequest } from '../transactions/eip1559.ts'
 import {
   approvalTranscript,
   readTransaction,
@@ -7,7 +7,7 @@ import {
   type SigningSession,
   type Request,
   type Transaction,
-} from './transactions.ts'
+} from '../transactions/protocol.ts'
 import { verifyCreation, type Creation } from '../mpc/creation.ts'
 import { hexToBytes } from '@noble/hashes/utils.js'
 import {

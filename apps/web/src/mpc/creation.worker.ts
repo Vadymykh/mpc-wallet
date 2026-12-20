@@ -1,7 +1,7 @@
 //! One disposable worker for one reviewed creation. Private material stays here.
 import { bytesToHex } from '@noble/hashes/utils.js'
 import init, { assemble_primes, type Primes } from '../../wasm/signer_wasm.js'
-import { reserveCreation, saveWallet, type Identity } from '../scripts/storage'
+import { reserveCreation, saveWallet, type Identity } from '../storage/vault'
 import { encode, type Configuration, walletId } from '../wallet/protocol'
 import { authenticateCreation, type Creation } from './creation'
 import { Engine } from './engine'

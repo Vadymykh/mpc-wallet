@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Header } from './Header'
-import { WalletDashboard } from './WalletDashboard'
+import { WalletDashboard } from './dashboard/WalletDashboard'
 import { IdentityScreen } from './identity/IdentityScreen'
-import { listAliases, type Identity } from './scripts/storage'
+import { listAliases, type Identity } from './storage/vault'
 
 /** Only unlock and dashboard views require a selected alias. */
 export type IdentityView =

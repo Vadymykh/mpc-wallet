@@ -1,6 +1,6 @@
 import { keccak_256 } from '@noble/hashes/sha3.js'
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
-import type { PublicKeys } from '../scripts/keys.ts'
+import type { PublicKeys } from '../identity/keys.ts'
 
 /** Public identity accepted by the enrollment form. */
 export type Keys = PublicKeys

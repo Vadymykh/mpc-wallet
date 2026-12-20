@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { deleteIdentity, exportIdentity, type Identity } from '../scripts/storage'
+import { deleteIdentity, exportIdentity, type Identity } from '../storage/vault'
 
 /** Download a sealed backup or confirm removal of the current local copy. */
 export function IdentityActions({

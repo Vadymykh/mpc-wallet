@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import type { IdentityView, Navigation } from '../App'
-import { createIdentity, importIdentity, unlockIdentity } from '../scripts/storage'
+import { createIdentity, importIdentity, unlockIdentity } from '../storage/vault'
 
 type FormProps = Navigation & { view: Exclude<IdentityView, { page: 'choose' }>; title: string }
 

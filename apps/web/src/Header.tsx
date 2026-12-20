@@ -1,5 +1,5 @@
 import { IdentityActions } from './identity/IdentityActions'
-import type { Identity } from './scripts/storage'
+import type { Identity } from './storage/vault'
 import type { Navigation } from './App'
 
 /** Switch or lock the current identity. */

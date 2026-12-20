@@ -1,6 +1,6 @@
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import { openDB, type DBSchema } from 'idb'
-import { generateKeys, restoreKeys } from './keys.ts'
+import { generateKeys, restoreKeys } from '../identity/keys.ts'
 import { deriveKeys, open, openJson, seal, sealJson } from './encryption.ts'
 import { manifestFor, readManifest, type Configuration } from '../wallet/protocol.ts'
 

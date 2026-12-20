@@ -1,5 +1,5 @@
 import { transfer } from './transactionFixture.ts'
-import type { SigningSession, Transaction } from '../src/wallet/transactions.ts'
+import type { SigningSession, Transaction } from '../src/transactions/protocol.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawn } from 'node:child_process'
@@ -9,7 +9,7 @@ import { Coordinator } from '../src/wallet/coordinator.ts'
 import { authenticateCreation, type Creation } from '../src/mpc/creation.ts'
 import { SessionEnvelopes } from '../src/mpc/envelope.ts'
 import { encode, configure, type Wallet } from '../src/wallet/protocol.ts'
-import { generateKeys, restoreKeys } from '../src/scripts/keys.ts'
+import { generateKeys, restoreKeys } from '../src/identity/keys.ts'
 
 test(
   'browser members review a transfer and rejoin after disconnect to form a signing quorum',

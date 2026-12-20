@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import 'fake-indexeddb/auto'
-import { createIdentity, unlockIdentity } from '../src/scripts/storage.ts'
+import { createIdentity, unlockIdentity } from '../src/storage/vault.ts'
 
 test('encrypted identity signs and agrees on a secret after reopening', async () => {
   await createIdentity('Alice', 'test password')

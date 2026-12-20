@@ -4,7 +4,7 @@ import test from 'node:test'
 import { hexToBytes } from '@noble/hashes/utils.js'
 import { Attempt } from '../src/mpc/attempt.ts'
 import { Receipts, ethereumAddress } from '../src/mpc/result.ts'
-import { createIdentity, listWallets, reserveCreation, saveWallet } from '../src/scripts/storage.ts'
+import { createIdentity, listWallets, reserveCreation, saveWallet } from '../src/storage/vault.ts'
 import { configure, manifestFor, snapshot } from '../src/wallet/protocol.ts'
 
 /** Public secp256k1 generator test vector. */

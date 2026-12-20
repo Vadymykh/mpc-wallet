@@ -1,5 +1,5 @@
 import { bytesToHex } from '@noble/hashes/utils.js'
-import { generateKeys, restoreKeys } from '../src/scripts/keys'
+import { generateKeys, restoreKeys } from '../src/identity/keys'
 import { verifyCreation } from '../src/mpc/creation'
 import { Engine } from '../src/mpc/engine'
 import type { SessionEnvelopes } from '../src/mpc/envelope'

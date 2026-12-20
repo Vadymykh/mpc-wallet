@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { signingRequest, reviewTransfer } from '../src/wallet/eip1559.ts'
+import { signingRequest, reviewTransfer } from '../src/transactions/eip1559.ts'
 import { transfer } from './transactionFixture.ts'
 
 test('the default transfer and long calldata match Alloy TxEip1559 signature hashes', () => {

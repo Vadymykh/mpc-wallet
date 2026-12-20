@@ -3,7 +3,7 @@ import {
   saveWalletName,
   type Identity,
   type SavedWallet,
-} from '../scripts/storage.ts'
+} from '../storage/vault.ts'
 import type { Coordinator } from '../wallet/coordinator'
 import { walletId, type Configuration, type Wallet } from '../wallet/protocol.ts'
 import type { Creation } from './creation'

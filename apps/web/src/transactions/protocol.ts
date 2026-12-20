@@ -8,7 +8,7 @@ import {
   walletId,
   type Configuration,
   type Wallet,
-} from './protocol.ts'
+} from '../wallet/protocol.ts'
 import { reviewTransfer, type signingRequest } from './eip1559.ts'
 import type { Creation } from '../mpc/creation.ts'
 

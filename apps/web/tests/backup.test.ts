@@ -17,7 +17,7 @@ import {
   saveWallet,
   confirmWallet,
   loadShare,
-} from '../src/scripts/storage.ts'
+} from '../src/storage/vault.ts'
 
 const password = 'test password'
 

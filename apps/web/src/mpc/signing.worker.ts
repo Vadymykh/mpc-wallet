@@ -1,9 +1,9 @@
 //! Execute one authorized signing attempt without exporting the share or intermediate secrets.
 import { bytesToHex } from '@noble/hashes/utils.js'
 import init, { Signing, Action } from '../../wasm/signer_wasm.js'
-import { loadShare, reserveSigning, type Identity } from '../scripts/storage'
+import { loadShare, reserveSigning, type Identity } from '../storage/vault'
 import { encode, walletId, sign, bytes } from '../wallet/protocol'
-import type { SigningSession } from '../wallet/transactions'
+import type { SigningSession } from '../transactions/protocol'
 import { SessionEnvelopes } from './envelope'
 import { Receipts } from './result'
 

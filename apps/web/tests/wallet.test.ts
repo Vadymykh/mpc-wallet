@@ -4,7 +4,7 @@ import {
   approvalTranscript,
   readTransaction,
   updateTransactions,
-} from '../src/wallet/transactions.ts'
+} from '../src/transactions/protocol.ts'
 import { enrollment, participant } from '../src/wallet/protocol.ts'
 const samples = Array.from({ length: 16 }, (_, i) => ({
   signing: (16 + i).toString(16).repeat(32),
@@ -28,7 +28,7 @@ test('reusing either public key or adding a seventeenth participant fails', () =
 
 test('a preview must match the derived wallet ID and canonical signer order', async () => {
   const { configure, snapshot, joinCommand } = await import('../src/wallet/protocol.ts')
-  const { generateKeys, restoreKeys } = await import('../src/scripts/keys.ts')
+  const { generateKeys, restoreKeys } = await import('../src/identity/keys.ts')
   const { publicKeys, signing } = await restoreKeys(await generateKeys())
   assert.ok(publicKeys && signing)
   const config = configure([samples[0], publicKeys], 2)
@@ -72,7 +72,7 @@ test('replayed requests retain queue order and immutable inputs', () => {
 
 test('only distinct authenticated approvers can form a signing quorum', async () => {
   const { configure, sign } = await import('../src/wallet/protocol.ts')
-  const { generateKeys, restoreKeys } = await import('../src/scripts/keys.ts')
+  const { generateKeys, restoreKeys } = await import('../src/identity/keys.ts')
   const peers = await Promise.all([0, 1, 2].map(async () => restoreKeys(await generateKeys())))
   const config = configure(
     peers.map((p) => p.publicKeys),
