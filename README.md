@@ -32,10 +32,20 @@ sequenceDiagram
     P->>P: Verify keys and threshold
     P->>C: Join wallet
     Note over A,P: All three signers are ready
-    Note over A,P: Clients generate auxiliary material, then run distributed key generation
-    loop CGGMP24 rounds in each phase
-        A->>C: Round messages
-        P->>C: Round messages
+    Note over A,P: Each client needs four locally generated safe primes
+    Note over A,P: Phase 1 — Auxiliary generation
+    loop Auxiliary rounds 1–3
+        A->>C: Commitments, public parameters and proofs
+        P->>C: Each sends their own round messages
+        C-->>A: Relay messages for Alice
+        C-->>P: Relay messages for each recipient
+    end
+    A->>C: Auxiliary generation complete
+    P->>C: Each confirms completion
+    Note over A,P: Phase 2 — Distributed key generation
+    loop Key generation rounds 1–3
+        A->>C: Commitments, encrypted evaluations and proofs
+        P->>C: Each sends their own round messages
         C-->>A: Relay messages for Alice
         C-->>P: Relay messages for each recipient
     end
@@ -66,16 +76,24 @@ sequenceDiagram
     Note over A,B: Two approvers are ready
     C-->>A: Start signing with Bob
     C-->>B: Start signing with Alice
-    loop CGGMP24 signing rounds using local shares
+    Note over A,B: Rounds 1–3 — Generate a fresh presignature
+    loop Each presigning round
         A->>C: Round messages
         C-->>B: Relay to Bob
         B->>C: Round messages
         C-->>A: Relay to Alice
     end
-    A->>C: Confirm signature
-    B->>C: Confirm signature
-    C-->>A: Verified 65-byte signature
-    C-->>B: Verified 65-byte signature
+    Note over A,B: Round 4 — Sign the approved digest
+    A->>C: Partial signature
+    C-->>B: Relay to Bob
+    B->>C: Partial signature
+    C-->>A: Relay to Alice
+    Note over A,B: Each combines and verifies the signature locally
+    A->>C: Confirm 64-byte signature
+    B->>C: Confirm 64-byte signature
+    C-->>A: Relay Bob's confirmation
+    C-->>B: Relay Alice's confirmation
+    Note over A,B: Each checks agreement and returns a 65-byte signature
     Note over A,B: The coordinator does not broadcast the transaction
 ```
 
